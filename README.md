@@ -32,6 +32,10 @@ Chosen for the smallest thing that can be online in six weeks, not for scale. Th
 
 The engine ships without story text. Put your own at `public/stories/moira-01.json` to play locally; without it the page shows an empty state.
 
+## Generating the first scene
+
+Default `MOIRA_LLM=mock`: an offline demo model, no network, no cost. To use the real model, create `.env.local` with `MOIRA_LLM=deepseek` and set `DEEPSEEK_API_KEY` (see `.env.example`). `.env.local` is git-ignored, so the key is never uploaded.
+
 ---
 
 ## The six-week experiment

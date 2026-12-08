@@ -1,27 +1,10 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 
-import SceneView from "@/components/SceneView";
-import type { SceneId, Story } from "@/lib/story";
+import PageShell from "@/components/PageShell";
+import StoryPlayer from "@/components/StoryPlayer";
 import { loadStory, type StoryLoadResult } from "@/lib/story-source";
-
-/** 与场景页一致的窄栏布局，用于载入中与空状态。 */
-function PageShell({ children }: { children: ReactNode }) {
-  return (
-    <main className="flex min-h-dvh w-full justify-center px-5 py-10 sm:py-20">
-      <div className="w-full max-w-[32em]">{children}</div>
-    </main>
-  );
-}
-
-/** 故事加载成功后才挂载：场景状态从 story.start 开始，切换逻辑与之前一致。 */
-function StoryPlayer({ story }: { story: Story }) {
-  const [currentSceneId, setCurrentSceneId] = useState<SceneId>(story.start);
-  const scene = story.scenes[currentSceneId];
-
-  return <SceneView story={story} scene={scene} onChoose={setCurrentSceneId} />;
-}
 
 export default function ScenePage() {
   const [result, setResult] = useState<StoryLoadResult | null>(null);

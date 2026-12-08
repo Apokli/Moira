@@ -3,11 +3,17 @@ import type { Scene, SceneId, Story } from "@/lib/story";
 interface SceneViewProps {
   story: Story;
   scene: Scene;
+  notice?: string;
   onChoose: (next: SceneId) => void;
 }
 
 /** 渲染当前场景的段落与选项；空 choices 表示故事到此结束。 */
-export default function SceneView({ story, scene, onChoose }: SceneViewProps) {
+export default function SceneView({
+  story,
+  scene,
+  notice,
+  onChoose,
+}: SceneViewProps) {
   return (
     <main className="flex min-h-dvh w-full justify-center px-5 py-10 sm:py-20">
       <article className="w-full max-w-[32em]">
@@ -17,6 +23,12 @@ export default function SceneView({ story, scene, onChoose }: SceneViewProps) {
           </h1>
           <div className="mt-4 h-px w-10 bg-line" aria-hidden="true" />
         </header>
+
+        {notice ? (
+          <p className="-mt-4 mb-8 text-xs leading-relaxed text-muted">
+            {notice}
+          </p>
+        ) : null}
 
         <div className="space-y-[1.2em] text-[1.05rem] leading-[1.8] text-ink">
           {scene.text.map((paragraph, index) => (

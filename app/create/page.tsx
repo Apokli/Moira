@@ -1,8 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
+import { saveGenerated } from "@/lib/generated-storage";
+import { parseStory, type Story } from "@/lib/story";
 import {
   HARSHNESS_LABELS,
   HARSHNESS_LEVELS,
@@ -384,6 +387,14 @@ function stepForKey(key: string): StepNumber {
   return 5;
 }
 
+function readServerError(payload: unknown): string | null {
+  if (typeof payload !== "object" || payload === null) {
+    return null;
+  }
+  const error = (payload as { error?: unknown }).error;
+  return typeof error === "string" && error.trim() !== "" ? error : null;
+}
+
 function fieldClassName(invalid: boolean): string {
   return [
     "w-full min-h-[44px] rounded-md border bg-surface px-3 py-2.5 font-serif text-[0.95rem] leading-relaxed text-ink transition-colors",
@@ -681,6 +692,7 @@ function SummaryRow({ label, children }: { label: string; children: ReactNode })
 }
 
 export default function CreatePage() {
+  const router = useRouter();
   const [bible, setBible] = useState<WorldBible | null>(null);
   const [step, setStepState] = useState<StepNumber>(1);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -688,6 +700,8 @@ export default function CreatePage() {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [saved, setSaved] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [generateError, setGenerateError] = useState<string | null>(null);
 
   // 挂载后再读存储，避免服务端渲染与客户端生成的 id 不一致。
   useEffect(() => {
@@ -718,6 +732,7 @@ export default function CreatePage() {
   function markDirty() {
     setSaved(false);
     setFormError(null);
+    setGenerateError(null);
   }
 
   function clearError(key: string) {
@@ -1180,23 +1195,19 @@ export default function CreatePage() {
     scrollToTop();
   }
 
-  function handleSave() {
-    if (!bible) {
-      return;
-    }
-
-    const cleaned: WorldBible = {
-      ...bible,
+  function buildCleanBible(source: WorldBible): WorldBible {
+    return {
+      ...source,
       updatedAt: new Date().toISOString(),
-      oneline: bible.oneline.trim(),
-      firstScene: bible.firstScene.trim(),
+      oneline: source.oneline.trim(),
+      firstScene: source.firstScene.trim(),
       world: {
-        name: cleanText(bible.world.name),
-        tone: cleanChoice(bible.world.tone),
-        harshness: cleanChoice(bible.world.harshness),
-        rules: cleanRules(bible.world.rules),
+        name: cleanText(source.world.name),
+        tone: cleanChoice(source.world.tone),
+        harshness: cleanChoice(source.world.harshness),
+        rules: cleanRules(source.world.rules),
       },
-      characters: bible.characters.map((character) => ({
+      characters: source.characters.map((character) => ({
         ...character,
         name: character.name.trim(),
         identity: cleanText(character.identity),
@@ -1207,7 +1218,7 @@ export default function CreatePage() {
         body: cleanText(character.body),
       })),
       relationships: (() => {
-        const items = bible.relationships.items.map((relationship) => ({
+        const items = source.relationships.items.map((relationship) => ({
           ...relationship,
           tension: cleanText(relationship.tension),
           debt: cleanText(relationship.debt),
@@ -1218,12 +1229,20 @@ export default function CreatePage() {
         return {
           items: [],
           status:
-            bible.relationships.status === "delegate"
+            source.relationships.status === "delegate"
               ? ("delegate" as const)
               : ("unset" as const),
         };
       })(),
     };
+  }
+
+  function handleSave() {
+    if (!bible) {
+      return;
+    }
+
+    const cleaned = buildCleanBible(bible);
 
     const issues = validateEverything(cleaned);
     if (issues.length > 0) {
@@ -1247,6 +1266,84 @@ export default function CreatePage() {
       setFormError(
         error instanceof Error ? error.message : "保存时遇到未知错误。",
       );
+    }
+  }
+
+  async function handleGenerate() {
+    if (!bible || generating) {
+      return;
+    }
+
+    const cleaned = buildCleanBible(bible);
+
+    const issues = validateEverything(cleaned);
+    if (issues.length > 0) {
+      setStepState(stepForKey(issues[0].key));
+      showIssues(issues);
+      return;
+    }
+
+    let validated: WorldBible;
+    try {
+      validated = parseWorldBible(cleaned);
+    } catch (error) {
+      setFormError(
+        error instanceof Error ? error.message : "世界数据校验失败。",
+      );
+      return;
+    }
+
+    setGenerating(true);
+    setGenerateError(null);
+    setFormError(null);
+    setSaved(false);
+
+    try {
+      const response = await fetch("/api/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bible: validated }),
+      });
+
+      let payload: unknown = null;
+      try {
+        payload = await response.json();
+      } catch {
+        payload = null;
+      }
+      const record =
+        typeof payload === "object" && payload !== null
+          ? (payload as Record<string, unknown>)
+          : null;
+
+      if (!response.ok) {
+        setGenerateError(
+          readServerError(payload) ??
+            `生成失败（${response.status}），请稍后再试。`,
+        );
+        return;
+      }
+
+      let story: Story;
+      try {
+        story = parseStory(record?.story);
+      } catch {
+        setGenerateError("生成的数据不完整，请稍后再试。");
+        return;
+      }
+
+      if (!saveGenerated(story)) {
+        setGenerateError("浏览器不允许写入本地存储，无法保存生成的故事。");
+        return;
+      }
+
+      router.push(
+        record?.provider === "mock" ? "/play?provider=mock" : "/play",
+      );
+    } catch {
+      setGenerateError("网络中断，生成失败，请稍后再试。");
+    } finally {
+      setGenerating(false);
     }
   }
 
@@ -2091,6 +2188,36 @@ export default function CreatePage() {
             {formError}
           </p>
         ) : null}
+
+        <div className="rounded-md border border-line bg-surface/50 p-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={handleGenerate}
+              disabled={generating}
+              aria-busy={generating}
+              className="flex min-h-[44px] items-center justify-center rounded-md border border-accent/70 bg-accent/10 px-5 text-sm text-accent transition-colors hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {generating ? "正在写…" : "生成第一幕"}
+            </button>
+            <p className="text-xs leading-relaxed text-muted">
+              用当前设定让模型写出第一幕，成功后进入播放页。
+            </p>
+          </div>
+          {generating ? (
+            <p className="mt-2 text-sm leading-relaxed text-muted">
+              正在把世界与人物交给模型，请稍等。
+            </p>
+          ) : null}
+          {generateError ? (
+            <p
+              role="alert"
+              className="mt-3 rounded-md border border-red-400/50 bg-surface px-3 py-2 text-sm leading-relaxed text-red-300"
+            >
+              {generateError}
+            </p>
+          ) : null}
+        </div>
 
         <section
           aria-labelledby="summary-origin-heading"
