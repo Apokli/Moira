@@ -1,0 +1,31 @@
+@import "tailwindcss";
+
+@theme {
+  --color-canvas: #0f0f10;
+  --color-surface: #17171b;
+  --color-ink: #e8e6e3;
+  --color-muted: #8b8781;
+  --color-line: #2a2a2f;
+  --color-accent: #d9c9b2;
+  --font-serif: ui-serif, Georgia, "Songti SC", "Noto Serif CJK SC", serif;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html {
+  background-color: var(--color-canvas);
+}
+
+body {
+  background-color: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-serif);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background-color: color-mix(in oklab, var(--color-accent) 28%, transparent);
+}
