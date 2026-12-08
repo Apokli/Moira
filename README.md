@@ -20,12 +20,13 @@ One public URL. You open it, pick one of three stories, and play for ten minutes
 - The first scenes are authored as JSON, so the first minute is always good.
 - Each turn sends the current state, a compressed memory of what happened, and the player's choice. The model returns the next scene as JSON, which is validated before it reaches the screen. Invalid output falls back to a canned scene — the player never sees an error.
 - State lives in the browser first. The small backend only holds the API key and enforces a daily cap.
+- Every story declares its own language. Each scene must be written in it; if the player answers in another language, that scene follows the player. Language is a property of the story, not of the app.
 
 ## Stack
 
-Next.js · TypeScript · Tailwind · *(model provider: TBD)* · *(host: TBD)*
+Next.js · TypeScript · Tailwind · **DeepSeek** (`deepseek-chat`) · **Cloudflare Pages + Functions**
 
-Chosen for the smallest thing that can be online in six weeks, not for scale.
+Chosen for the smallest thing that can be online in six weeks, not for scale. The model key lives only in a Pages Function, with its own spend cap — never in the browser.
 
 ---
 
