@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
-import WorldAdvisor from "@/components/WorldAdvisor";
+import WorldAdvisor, { adviceStepOf } from "@/components/WorldAdvisor";
 import type { AdviceTarget } from "@/lib/advice";
 import { saveGenerated } from "@/lib/generated-storage";
 import { parseStory, type Story } from "@/lib/story";
@@ -434,7 +434,7 @@ function StatusControl({
           type="button"
           aria-pressed={status === option}
           onClick={() => onChange(option)}
-          className={`min-h-[44px] px-2.5 text-[0.68rem] transition-colors focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none sm:min-h-[30px] sm:px-2 ${
+          className={`min-h-[44px] min-w-[44px] px-2.5 text-[0.68rem] transition-colors focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none sm:min-h-[30px] sm:px-2 ${
             status === option
               ? "bg-accent/15 text-accent"
               : "text-muted hover:text-ink"
@@ -1122,15 +1122,15 @@ export default function CreatePage() {
       case "oneline":
         updateOneline(proposal);
         clearError("oneline");
-        return;
+        break;
       case "firstScene":
         updateFirstScene(proposal);
         clearError("firstScene");
-        return;
+        break;
       case "worldName":
         updateWorldName(proposal);
         clearError("world.name");
-        return;
+        break;
       case "worldRule": {
         const rules = bible.world.rules.items;
         if (target.index < 0) {
@@ -1151,7 +1151,7 @@ export default function CreatePage() {
           return;
         }
         clearError(`world.rules.${target.index}`);
-        return;
+        break;
       }
       case "character": {
         if (
@@ -1163,7 +1163,7 @@ export default function CreatePage() {
         }
         updateCharacterText(target.characterId, target.field, proposal);
         clearError(`characters.${target.characterId}.${target.field}`);
-        return;
+        break;
       }
       case "relationship": {
         if (
@@ -1175,9 +1175,55 @@ export default function CreatePage() {
         }
         updateRelationshipText(target.relationshipId, target.field, proposal);
         clearError(`relationships.${target.relationshipId}.${target.field}`);
-        return;
+        break;
       }
     }
+
+    revealAdviceTarget(target);
+  }
+
+  /** 建议写入的输入元素 id；目标不存在时查不到元素，调用方跳过。 */
+  function adviceFieldId(target: AdviceTarget): string {
+    switch (target.kind) {
+      case "oneline":
+        return "field-oneline";
+      case "firstScene":
+        return "field-firstScene";
+      case "worldName":
+        return "field-world-name";
+      case "worldRule":
+        return `field-world-rules-${target.index}`;
+      case "character":
+        return fieldId(`characters.${target.characterId}.${target.field}`);
+      case "relationship":
+        return fieldId(
+          `relationships.${target.relationshipId}.${target.field}`,
+        );
+    }
+  }
+
+  /**
+   * 写入后把目标字段滚到视野中央并短暂描边。
+   * 目标不在当前步骤时不滚动、不抢焦点，由顾问卡片提示在第几步能看到。
+   */
+  function revealAdviceTarget(target: AdviceTarget) {
+    if (adviceStepOf(target) !== step) {
+      return;
+    }
+    const id = adviceFieldId(target);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const element = document.getElementById(id);
+        if (!element) {
+          return;
+        }
+        element.scrollIntoView({ block: "center", behavior: "smooth" });
+        element.classList.add("ring-2", "ring-accent/60");
+        window.setTimeout(() => {
+          element.classList.remove("ring-2", "ring-accent/60");
+        }, 1200);
+      });
+    });
   }
 
   function toggleCharacter(id: string) {
@@ -2511,7 +2557,7 @@ export default function CreatePage() {
 
         <Progress step={step} />
 
-        <WorldAdvisor bible={bible} onApply={applyAdvice} />
+        <WorldAdvisor bible={bible} step={step} onApply={applyAdvice} />
 
         {step === 1 ? renderOriginStep() : null}
         {step === 2 ? renderWorldStep() : null}

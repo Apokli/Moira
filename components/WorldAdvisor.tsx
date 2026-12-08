@@ -13,7 +13,25 @@ import type { WorldBible } from "@/lib/world";
 
 interface WorldAdvisorProps {
   bible: WorldBible;
+  /** 当前向导步骤，用于提示建议落在哪一步。 */
+  step: number;
   onApply: (target: AdviceTarget, proposal: string) => void;
+}
+
+/** 每条建议会写进哪一步，供折叠行提示与滚动判断共用。 */
+export function adviceStepOf(target: AdviceTarget): 1 | 2 | 3 | 4 {
+  switch (target.kind) {
+    case "oneline":
+    case "firstScene":
+      return 1;
+    case "worldName":
+    case "worldRule":
+      return 2;
+    case "character":
+      return 3;
+    case "relationship":
+      return 4;
+  }
 }
 
 interface Card {
@@ -138,15 +156,21 @@ async function requestAdvice(
   };
 }
 
-export default function WorldAdvisor({ bible, onApply }: WorldAdvisorProps) {
+export default function WorldAdvisor({ bible, step, onApply }: WorldAdvisorProps) {
   const [cards, setCards] = useState<Card[]>([]);
   const [pending, setPending] = useState<"main" | string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [provider, setProvider] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
   const cardSeq = useRef(0);
 
   const blank = bible.oneline.trim() === "" && bible.firstScene.trim() === "";
   const loading = pending === "main";
+
+  const unappliedCards = cards.filter((card) => !card.applied);
+  const visibleUnapplied = showAll ? unappliedCards : unappliedCards.slice(0, 3);
+  const visibleKeys = new Set(visibleUnapplied.map((card) => card.key));
+  const hiddenCount = Math.max(0, unappliedCards.length - 3);
 
   function toCards(suggestions: Advice[], source: WorldBible): Card[] {
     return suggestions.map((advice) => ({
@@ -175,6 +199,7 @@ export default function WorldAdvisor({ bible, onApply }: WorldAdvisorProps) {
     try {
       const result = await requestAdvice(bible);
       setCards(toCards(result.suggestions, bible));
+      setShowAll(false);
       setProvider(result.provider);
     } catch (requestError) {
       setError(messageOf(requestError));
@@ -302,6 +327,33 @@ export default function WorldAdvisor({ bible, onApply }: WorldAdvisorProps) {
         className="mt-4 space-y-3"
       >
         {cards.map((card) => {
+          if (card.applied) {
+            const targetStep = adviceStepOf(card.advice.target);
+            return (
+              <article
+                key={card.key}
+                className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-md border border-line bg-surface/50 px-4 py-2.5"
+              >
+                <span className="shrink-0 text-sm text-accent">已写入</span>
+                <span className="shrink-0 text-sm font-semibold text-ink">
+                  · {card.label}
+                </span>
+                {targetStep !== step ? (
+                  <span className="shrink-0 text-xs text-muted">
+                    （第 {targetStep} 步能看到）
+                  </span>
+                ) : null}
+                <span className="min-w-0 flex-1 truncate text-xs text-muted">
+                  {card.advice.proposal}
+                </span>
+              </article>
+            );
+          }
+
+          if (!visibleKeys.has(card.key)) {
+            return null;
+          }
+
           const rerolling = pending === card.key;
           const busy = pending !== null;
           return (
@@ -333,7 +385,7 @@ export default function WorldAdvisor({ bible, onApply }: WorldAdvisorProps) {
                 <button
                   type="button"
                   onClick={() => applyCard(card.key)}
-                  disabled={busy || card.applied}
+                  disabled={busy}
                   className="flex min-h-[44px] items-center justify-center rounded-md border border-accent/70 bg-accent/10 px-4 text-sm text-accent transition-colors hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   用这条
@@ -341,7 +393,7 @@ export default function WorldAdvisor({ bible, onApply }: WorldAdvisorProps) {
                 <button
                   type="button"
                   onClick={() => rerollCard(card.key)}
-                  disabled={busy || card.applied}
+                  disabled={busy}
                   className="flex min-h-[44px] items-center justify-center rounded-md border border-line px-4 text-sm text-muted transition-colors hover:border-accent/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {rerolling ? "正在想…" : "再想一个"}
@@ -349,17 +401,12 @@ export default function WorldAdvisor({ bible, onApply }: WorldAdvisorProps) {
                 <button
                   type="button"
                   onClick={() => dismissCard(card.key)}
-                  disabled={busy || card.applied}
+                  disabled={busy}
                   className="flex min-h-[44px] items-center justify-center rounded-md border border-line px-4 text-sm text-muted transition-colors hover:border-accent/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   不要
                 </button>
               </div>
-              {card.applied ? (
-                <p role="status" className="mt-2 text-xs text-accent">
-                  已写入
-                </p>
-              ) : null}
               {card.note ? (
                 <p role="alert" className="mt-2 text-sm leading-relaxed text-red-300">
                   {card.note}
@@ -368,6 +415,15 @@ export default function WorldAdvisor({ bible, onApply }: WorldAdvisorProps) {
             </article>
           );
         })}
+        {unappliedCards.length > 3 ? (
+          <button
+            type="button"
+            onClick={() => setShowAll((previous) => !previous)}
+            className="flex min-h-[44px] w-full items-center justify-center rounded-md border border-line px-4 text-sm text-muted transition-colors hover:border-accent/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+          >
+            {showAll ? "收起" : `还有 ${hiddenCount} 条`}
+          </button>
+        ) : null}
       </div>
 
       {provider === "mock" && cards.length > 0 ? (
