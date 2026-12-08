@@ -68,8 +68,9 @@ export async function POST(request: Request) {
     }
 
     if (errorMessage(error).startsWith("故事数据校验失败")) {
+      const detail = errorMessage(error).slice(0, 200);
       console.info(
-        `[api/generate] provider=${provider} status=502 reason=invalid-story ms=${duration}`,
+        `[api/generate] provider=${provider} status=502 reason=invalid-story detail=${detail} ms=${duration}`,
       );
       return json({ error: STORY_INVALID }, 502);
     }

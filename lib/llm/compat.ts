@@ -46,7 +46,10 @@ function resolveThinking(): ThinkingMode {
  * 调用 OpenAI 兼容端点并把 content 解析成 JSON 交给调用方校验。
  * 所有错误都换成固定中文句子；上游响应原文、思考内容不进日志与错误信息。
  */
-export async function fetchCompatStory(bible: WorldBible): Promise<unknown> {
+export async function fetchCompatStory(
+  bible: WorldBible,
+  extraUserMessages: readonly string[] = [],
+): Promise<unknown> {
   const apiKey = process.env.MOIRA_LLM_API_KEY?.trim() ?? "";
   if (apiKey === "") {
     throw new LlmError("未配置 MOIRA_LLM_API_KEY，无法调用真实模型。", 500);
@@ -60,7 +63,13 @@ export async function fetchCompatStory(bible: WorldBible): Promise<unknown> {
 
   const requestBody: Record<string, unknown> = {
     model,
-    messages: buildMessages(bible),
+    messages: [
+      ...buildMessages(bible),
+      ...extraUserMessages.map((content) => ({
+        role: "user" as const,
+        content,
+      })),
+    ],
     max_tokens: 3000,
     response_format: { type: "json_object" },
     thinking: { type: thinking },
