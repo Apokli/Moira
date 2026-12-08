@@ -964,8 +964,8 @@ export default function CreatePage() {
     }
 
     try {
-      saveCharacter({
-        id: character.id,
+      const saved = saveCharacter({
+        id: character.libraryId,
         name: character.name,
         identity: character.identity,
         wants: character.wants,
@@ -975,6 +975,20 @@ export default function CreatePage() {
         body: character.body,
       });
       refreshLibrary();
+      // 记住库里的 id：之后再存就是覆盖同一条，而不是新增。
+      setBible((previous) =>
+        previous
+          ? {
+              ...previous,
+              characters: previous.characters.map((item) =>
+                item.id === character.id
+                  ? { ...item, libraryId: saved.id }
+                  : item,
+              ),
+            }
+          : previous,
+      );
+      markDirty();
       setLibraryNotice((previous) => ({ ...previous, [character.id]: null }));
       setLibrarySaved((previous) => ({ ...previous, [character.id]: true }));
       window.setTimeout(() => {
@@ -1017,6 +1031,8 @@ export default function CreatePage() {
                     knows: entry.knows,
                     savesEffort: entry.savesEffort,
                     body: entry.body,
+                    // 记住来源；卡片自己的 id 不变，两张卡可以指向同一条。
+                    libraryId: entry.id,
                   }
                 : character,
             ),

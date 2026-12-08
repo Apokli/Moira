@@ -25,6 +25,11 @@ export interface Character {
   knows: string;
   savesEffort: string;
   body: string;
+  /**
+   * 这张卡在人物库里的来源 id；只用来覆盖同一条，不替代卡片自己的 id。
+   * 旧草稿没有这个字段。
+   */
+  libraryId?: string;
 }
 
 export interface Relationship {
@@ -241,6 +246,23 @@ function parseWorldMeta(
   };
 }
 
+/**
+ * 人物库 id 是 UUID（36 字符），不能用 characterName 的 20 字上限裁，
+ * 否则刷新后对不上、越存越多；这里仍设 64 字上限挡住手改的超长值。
+ */
+const LIBRARY_ID_LIMIT = 64;
+
+function parseLibraryId(raw: unknown): string | undefined {
+  if (typeof raw !== "string") {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return undefined;
+  }
+  return trimmed.slice(0, LIBRARY_ID_LIMIT);
+}
+
 function parseCharacter(
   raw: unknown,
   path: string,
@@ -263,6 +285,7 @@ function parseCharacter(
       WORLD_LIMITS.savesEffort,
     ),
     body: asText(record.body, `${path}.body`, WORLD_LIMITS.body),
+    libraryId: parseLibraryId(record.libraryId),
   };
 }
 
