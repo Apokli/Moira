@@ -1132,14 +1132,24 @@ export default function CreatePage() {
         clearError("world.name");
         return;
       case "worldRule": {
-        if (target.index < 0 || target.index >= bible.world.rules.items.length) {
+        const rules = bible.world.rules.items;
+        if (target.index < 0) {
           return;
         }
-        updateRules(
-          bible.world.rules.items.map((rule, index) =>
-            index === target.index ? proposal : rule,
-          ),
-        );
+        if (target.index < rules.length) {
+          updateRules(
+            rules.map((rule, index) =>
+              index === target.index ? proposal : rule,
+            ),
+          );
+        } else if (
+          target.index === rules.length &&
+          rules.length < WORLD_LIMITS.rules
+        ) {
+          updateRules([...rules, proposal]);
+        } else {
+          return;
+        }
         clearError(`world.rules.${target.index}`);
         return;
       }

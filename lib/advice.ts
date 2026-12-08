@@ -198,6 +198,17 @@ export function resolveAdviceTarget(
         status: bible.world.name.status,
       };
     case "worldRule": {
+      if (target.index === bible.world.rules.items.length) {
+        if (bible.world.rules.items.length >= WORLD_LIMITS.rules) {
+          return null;
+        }
+        return {
+          wire: formatAdviceTarget(target),
+          label: "世界 · 规则（新增）",
+          value: "",
+          status: "unset",
+        };
+      }
       const rule = bible.world.rules.items[target.index];
       if (rule === undefined) {
         return null;
@@ -260,6 +271,9 @@ export function listAdviceTargets(bible: WorldBible): AdviceTarget[] {
   bible.world.rules.items.forEach((_rule, index) => {
     targets.push({ kind: "worldRule", index });
   });
+  if (bible.world.rules.items.length < WORLD_LIMITS.rules) {
+    targets.push({ kind: "worldRule", index: bible.world.rules.items.length });
+  }
 
   bible.characters.forEach((character) => {
     for (const { field } of CHARACTER_FIELDS) {
@@ -352,6 +366,13 @@ export function parseAdvice(raw: unknown, bible: WorldBible): Advice[] {
     }
     const proposal = record.proposal.trim();
     if (proposal === "" || proposal.length > adviceLimitFor(target)) {
+      return;
+    }
+    // 世界名字会直接显示在播放页书名下方：只要像句子/解释/规则就丢弃。
+    if (
+      target.kind === "worldName" &&
+      (proposal.length > 12 || /[。！？；：]/.test(proposal))
+    ) {
       return;
     }
 
