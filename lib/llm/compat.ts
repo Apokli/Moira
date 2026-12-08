@@ -43,6 +43,23 @@ function resolveThinking(): ThinkingMode {
 }
 
 /**
+ * 保守地去掉模型偶尔包在正文外层的 Markdown 代码围栏。
+ * 只处理首尾成对的 ``` / ```json 与空白，不改动正文内部的任何字符。
+ */
+function stripCodeFence(content: string): string {
+  let text = content.trim();
+  if (text.startsWith("```")) {
+    text = text.slice(3);
+    // 同一行的可选语言标记，例如 json。
+    text = text.replace(/^[a-zA-Z0-9_-]*[ \t]*\r?\n/, "");
+  }
+  if (text.endsWith("```")) {
+    text = text.slice(0, -3);
+  }
+  return text.trim();
+}
+
+/**
  * 调用 OpenAI 兼容端点并把 content 解析成 JSON 交给调用方校验。
  * 所有错误都换成固定中文句子；上游响应原文、思考内容不进日志与错误信息。
  */
@@ -118,12 +135,16 @@ export async function fetchCompatStory(
   const content = payload.choices?.[0]?.message?.content;
   if (typeof content !== "string" || content.trim() === "") {
     // 只有 reasoning_content 不算正文，不能拿来顶替。
-    throw new LlmError("上游只返回了思考内容，没有给出正文", 502);
+    throw new LlmError(
+      "上游只返回了思考内容，没有给出正文",
+      502,
+      "empty-body",
+    );
   }
 
   try {
-    return JSON.parse(content) as unknown;
+    return JSON.parse(stripCodeFence(content)) as unknown;
   } catch {
-    throw new LlmError("模型返回的不是合法 JSON", 502);
+    throw new LlmError("模型返回的不是合法 JSON", 502, "invalid-json");
   }
 }

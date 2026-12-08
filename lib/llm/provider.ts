@@ -5,6 +5,8 @@ export type ProviderName = "mock" | "compat";
 export interface GenerateResult {
   story: Story;
   provider: ProviderName;
+  /** 实际尝试上游的次数；mock 固定为 1。 */
+  attempts: number;
 }
 
 /**

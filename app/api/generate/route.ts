@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { generateStory } from "@/lib/llm/generate";
-import { LlmError } from "@/lib/llm/errors";
+import { attemptsOf, LlmError } from "@/lib/llm/errors";
 import { resolveProvider } from "@/lib/llm/provider";
 import { parseWorldBible } from "@/lib/world";
 
@@ -54,7 +54,7 @@ export async function POST(request: Request) {
   try {
     const result = await generateStory(bible);
     console.info(
-      `[api/generate] provider=${result.provider} status=200 ms=${Date.now() - startedAt}`,
+      `[api/generate] provider=${result.provider} status=200 attempts=${result.attempts} ms=${Date.now() - startedAt}`,
     );
     return json(result, 200);
   } catch (error) {
@@ -62,7 +62,7 @@ export async function POST(request: Request) {
 
     if (error instanceof LlmError) {
       console.info(
-        `[api/generate] provider=${provider} status=${error.status} reason=llm ms=${duration}`,
+        `[api/generate] provider=${provider} status=${error.status} reason=llm attempts=${attemptsOf(error)} ms=${duration}`,
       );
       return json({ error: error.message }, error.status);
     }
@@ -70,13 +70,13 @@ export async function POST(request: Request) {
     if (errorMessage(error).startsWith("故事数据校验失败")) {
       const detail = errorMessage(error).slice(0, 200);
       console.info(
-        `[api/generate] provider=${provider} status=502 reason=invalid-story detail=${detail} ms=${duration}`,
+        `[api/generate] provider=${provider} status=502 reason=invalid-story attempts=${attemptsOf(error)} detail=${detail} ms=${duration}`,
       );
       return json({ error: STORY_INVALID }, 502);
     }
 
     console.info(
-      `[api/generate] provider=${provider} status=500 reason=unexpected ms=${duration}`,
+      `[api/generate] provider=${provider} status=500 reason=unexpected attempts=${attemptsOf(error)} ms=${duration}`,
     );
     return json({ error: "生成第一幕时出错，请稍后再试。" }, 500);
   }
