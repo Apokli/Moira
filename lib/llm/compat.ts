@@ -1,0 +1,120 @@
+import { LlmError } from "@/lib/llm/errors";
+import { buildMessages } from "@/lib/llm/prompt";
+import type { WorldBible } from "@/lib/world";
+
+const DEFAULT_BASE_URL = "https://api.deepseek.com/v1";
+const DEFAULT_MODEL = "deepseek-flash";
+const TIMEOUT_MS = 90_000;
+
+interface ChatCompletionResponse {
+  choices?: Array<{
+    message?: {
+      content?: unknown;
+    };
+  }>;
+}
+
+type ThinkingMode = "enabled" | "disabled";
+
+function statusMessage(status: number): string {
+  if (status === 401) {
+    return "DeepSeek key 无效或未授权。";
+  }
+  if (status === 402) {
+    return "DeepSeek 账户余额不足。";
+  }
+  if (status === 429) {
+    return "请求太频繁，稍后再试。";
+  }
+  if (status === 400) {
+    return "请求被上游拒绝（可能是内容策略或参数问题）。";
+  }
+  if (status >= 500 && status <= 599) {
+    return "DeepSeek 服务暂时出错。";
+  }
+  return "DeepSeek 请求失败，请稍后再试。";
+}
+
+/** 默认关闭思考，避免 max_tokens 被 reasoning 内容烧光。 */
+function resolveThinking(): ThinkingMode {
+  return process.env.MOIRA_LLM_THINKING?.trim() === "enabled"
+    ? "enabled"
+    : "disabled";
+}
+
+/**
+ * 调用 OpenAI 兼容端点并把 content 解析成 JSON 交给调用方校验。
+ * 所有错误都换成固定中文句子；上游响应原文、思考内容不进日志与错误信息。
+ */
+export async function fetchCompatStory(bible: WorldBible): Promise<unknown> {
+  const apiKey = process.env.MOIRA_LLM_API_KEY?.trim() ?? "";
+  if (apiKey === "") {
+    throw new LlmError("未配置 MOIRA_LLM_API_KEY，无法调用真实模型。", 500);
+  }
+
+  const baseUrl = (
+    process.env.MOIRA_LLM_BASE_URL?.trim() || DEFAULT_BASE_URL
+  ).replace(/\/+$/, "");
+  const model = process.env.MOIRA_LLM_MODEL?.trim() || DEFAULT_MODEL;
+  const thinking = resolveThinking();
+
+  const requestBody: Record<string, unknown> = {
+    model,
+    messages: buildMessages(bible),
+    max_tokens: 3000,
+    response_format: { type: "json_object" },
+    thinking: { type: thinking },
+  };
+  // 思考模式不支持 temperature，只在关闭思考时发送。
+  if (thinking === "disabled") {
+    requestBody.temperature = 1.0;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(requestBody),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      cache: "no-store",
+    });
+  } catch (error) {
+    if (
+      error instanceof DOMException &&
+      (error.name === "TimeoutError" || error.name === "AbortError")
+    ) {
+      throw new LlmError("模型响应超时。", 504);
+    }
+    throw new LlmError("连不上 DeepSeek。", 502);
+  }
+
+  if (!response.ok) {
+    throw new LlmError(
+      statusMessage(response.status),
+      response.status === 429 ? 429 : 502,
+    );
+  }
+
+  let payload: ChatCompletionResponse;
+  try {
+    payload = (await response.json()) as ChatCompletionResponse;
+  } catch {
+    throw new LlmError("模型返回的不是合法 JSON", 502);
+  }
+
+  const content = payload.choices?.[0]?.message?.content;
+  if (typeof content !== "string" || content.trim() === "") {
+    // 只有 reasoning_content 不算正文，不能拿来顶替。
+    throw new LlmError("上游只返回了思考内容，没有给出正文", 502);
+  }
+
+  try {
+    return JSON.parse(content) as unknown;
+  } catch {
+    throw new LlmError("模型返回的不是合法 JSON", 502);
+  }
+}

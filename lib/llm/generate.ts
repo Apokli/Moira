@@ -1,6 +1,6 @@
 import { parseStory } from "@/lib/story";
 import type { WorldBible } from "@/lib/world";
-import { fetchDeepSeekStory } from "@/lib/llm/deepseek";
+import { fetchCompatStory } from "@/lib/llm/compat";
 import { LlmError } from "@/lib/llm/errors";
 import { buildMockStory } from "@/lib/llm/mock";
 import {
@@ -18,7 +18,7 @@ export async function generateStory(
     return { story: buildMockStory(bible), provider };
   }
 
-  const raw = await fetchDeepSeekStory(bible);
+  const raw = await fetchCompatStory(bible);
   try {
     return { story: parseStory(raw), provider };
   } catch {
