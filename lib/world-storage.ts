@@ -34,7 +34,7 @@ function readStep(raw: unknown): StepNumber | null {
     return null;
   }
   const step = (raw as Record<string, unknown>).step;
-  if (step === 1 || step === 2 || step === 3 || step === 4) {
+  if (step === 1 || step === 2 || step === 3 || step === 4 || step === 5) {
     return step;
   }
   return null;
