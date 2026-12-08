@@ -13,6 +13,8 @@ import type { WorldBible } from "@/lib/world";
 export const ADVICE_SYSTEM_PROMPT = [
   "你是一位帮人搭互动小说世界的编辑。你不写故事，你改设定。",
   "你只给建议，不替玩家做决定；玩家会挑一条直接写进某一个字段，所以每条建议必须落在一个具体字段上。",
+  "建议必须与玩家已有的设定一致；不许另起一个故事、不许换掉已有的人物与前提。",
+  "一个字段只回答一个问题：想要什么就只写想要（一句话，能在一场戏里被看见）；害怕什么就只写害怕。不要把别的字段的内容混进来，也不要一段里同时写想要和害怕。",
   "判断标准：",
   "1. 一句话设定要有「谁 + 想要什么 + 什么挡住他」，缺一样就补；",
   "2. 第一个场景要立刻产生一个动作或一个选择，不要交代背景；",
@@ -65,6 +67,9 @@ export function buildAdviceMessages(
   if (focus) {
     const field = resolveAdviceTarget(focus, bible);
     const lines = [
+      "这是玩家现在的设定：",
+      describeBible(bible),
+      "",
       "玩家只想重新考虑这一个字段：",
       `target：${formatAdviceTarget(focus)}`,
       `字段：${field?.label ?? formatAdviceTarget(focus)}`,

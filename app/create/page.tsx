@@ -1098,6 +1098,19 @@ export default function CreatePage() {
     };
   }
 
+  /** 规则列表为空也能一键让 AI 写：先补一条空规则，再请求这一条。 */
+  function addRuleWithAdvice() {
+    if (!bible || advicePending !== null) {
+      return;
+    }
+    const rules = bible.world.rules.items;
+    if (rules.length >= WORLD_LIMITS.rules) {
+      return;
+    }
+    updateRules([...rules, ""]);
+    void requestAdvice({ kind: "worldRule", index: rules.length });
+  }
+
   function toggleCharacter(id: string) {
     setCollapsed((previous) => {
       const next = new Set(previous);
@@ -1560,6 +1573,20 @@ export default function CreatePage() {
             >
               ＋ 添加规则（{world.rules.items.length}/{WORLD_LIMITS.rules}）
             </button>
+            {world.rules.items.length < WORLD_LIMITS.rules ? (
+              <AdviceButton
+                label="世界 · 规则（新增）"
+                busy={
+                  advicePending ===
+                  formatAdviceTarget({
+                    kind: "worldRule",
+                    index: world.rules.items.length,
+                  })
+                }
+                disabled={advicePending !== null}
+                onClick={addRuleWithAdvice}
+              />
+            ) : null}
             {errors["world.rules"] ? (
               <p role="alert" className="text-sm text-red-300">
                 {errors["world.rules"]}

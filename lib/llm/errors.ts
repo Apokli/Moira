@@ -39,3 +39,14 @@ export function attemptsOf(error: unknown): number {
   }
   return 1;
 }
+
+/**
+ * 面向玩家的一句话。诊断用的原始 message 只留在服务端，不下发浏览器。
+ * 这里只做文案映射，不改 kind，重试策略仍按 kind 判断。
+ */
+export function playerMessage(error: LlmError): string {
+  if (error.kind === "invalid-json" || error.kind === "empty-body") {
+    return "模型这次没写出能用的内容，再点一次试试。";
+  }
+  return error.message;
+}

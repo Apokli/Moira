@@ -5,7 +5,7 @@ import {
   resolveAdviceTarget,
 } from "@/lib/advice";
 import { generateAdvice } from "@/lib/llm/advice-generate";
-import { attemptsOf, LlmError } from "@/lib/llm/errors";
+import { attemptsOf, LlmError, playerMessage } from "@/lib/llm/errors";
 import { resolveProvider } from "@/lib/llm/provider";
 import { isValidationError } from "@/lib/llm/retry";
 import { parseWorldBible, type WorldBible } from "@/lib/world";
@@ -93,7 +93,7 @@ export async function POST(request: Request) {
       console.info(
         `[api/advise] provider=${provider} status=${error.status} reason=llm attempts=${attemptsOf(error)} ms=${duration()}`,
       );
-      return json({ error: error.message }, error.status);
+      return json({ error: playerMessage(error) }, error.status);
     }
 
     if (isValidationError(error)) {

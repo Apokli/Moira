@@ -20,18 +20,47 @@ interface RawSuggestion {
  */
 function compose(value: string, suffix: string, limit: number): string {
   const trimmed = value.trim();
+  // 模板可能以逗号/分号/中点开头；判断重复时忽略这个前缀。
+  const bare = suffix.replace(/^[，,；;、·\s]+/, "");
   if (trimmed === "") {
-    return suffix.replace(/^[，,；;、·\s]+/, "").slice(0, limit);
+    return bare.slice(0, limit);
+  }
+  // 已经写过这条模板就原样返回，避免连点两次出现「A。A。」。
+  if (trimmed.endsWith(bare)) {
+    return trimmed.slice(0, limit);
   }
   // 玩家原句已经以标点收尾时，不再叠加模板前的逗号/分号。
-  const adjusted = /[。！？!?；;，,、]$/.test(trimmed)
-    ? suffix.replace(/^[，,；;、]+/, "")
-    : suffix;
+  const adjusted = /[。！？!?；;，,、]$/.test(trimmed) ? bare : suffix;
   const room = limit - adjusted.length;
   if (room <= 0) {
     return trimmed.slice(0, limit);
   }
   return `${trimmed.slice(0, room)}${adjusted}`.slice(0, limit);
+}
+
+/**
+ * 玩家已经点过一次时，字段末尾就是上一轮的模板句。
+ * 找出它并剥掉，下一轮才能换另一条模板，而不是把同一句再拼一遍。
+ */
+function previousTemplate(
+  target: AdviceTarget,
+  value: string,
+): { base: string; start: number } {
+  const trimmed = value.trim();
+  if (trimmed === "") {
+    return { base: value, start: 0 };
+  }
+  const bare = templatesFor(target, "");
+  for (let index = 0; index < bare.length; index += 1) {
+    const suffix = bare[index].proposal;
+    if (suffix !== "" && trimmed.endsWith(suffix)) {
+      return {
+        base: trimmed.slice(0, -suffix.length),
+        start: (index + 1) % bare.length,
+      };
+    }
+  }
+  return { base: value, start: 0 };
 }
 
 /** 同一个 target 的两个确定性模板；focus 时给两条，正常给第一条。 */
@@ -222,12 +251,13 @@ function suggestionFor(
   target: AdviceTarget,
   bible: WorldBible,
   variant: number,
+  base?: string,
 ): RawSuggestion | null {
   const field = resolveAdviceTarget(target, bible);
   if (!field) {
     return null;
   }
-  const templates = templatesFor(target, field.value);
+  const templates = templatesFor(target, base ?? field.value);
   const template = templates[Math.min(variant, templates.length - 1)];
   return {
     target: formatAdviceTarget(target),
@@ -248,8 +278,15 @@ export function buildMockAdvice(
   const raw: RawSuggestion[] = [];
 
   if (focus) {
-    for (const variant of [0, 1]) {
-      const suggestion = suggestionFor(focus, bible, variant);
+    const field = resolveAdviceTarget(focus, bible);
+    const { base, start } = previousTemplate(focus, field?.value ?? "");
+    for (const offset of [0, 1]) {
+      const suggestion = suggestionFor(
+        focus,
+        bible,
+        (start + offset) % 2,
+        base,
+      );
       if (suggestion) {
         raw.push(suggestion);
       }
@@ -289,7 +326,8 @@ export function buildMockAdvice(
       if (!field) {
         continue;
       }
-      const suggestion = suggestionFor(target, bible, 0);
+      const { base, start } = previousTemplate(target, field.value);
+      const suggestion = suggestionFor(target, bible, start, base);
       if (suggestion) {
         raw.push(suggestion);
       }

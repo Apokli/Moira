@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { generateStory } from "@/lib/llm/generate";
-import { attemptsOf, LlmError } from "@/lib/llm/errors";
+import { attemptsOf, LlmError, playerMessage } from "@/lib/llm/errors";
 import { resolveProvider } from "@/lib/llm/provider";
 import { parseWorldBible } from "@/lib/world";
 
@@ -64,7 +64,7 @@ export async function POST(request: Request) {
       console.info(
         `[api/generate] provider=${provider} status=${error.status} reason=llm attempts=${attemptsOf(error)} ms=${duration}`,
       );
-      return json({ error: error.message }, error.status);
+      return json({ error: playerMessage(error) }, error.status);
     }
 
     if (errorMessage(error).startsWith("故事数据校验失败")) {
