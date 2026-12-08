@@ -1,7 +1,6 @@
 import {
   WORLD_LIMITS,
   type Character,
-  type FieldStatus,
   type WorldBible,
 } from "@/lib/world";
 
@@ -42,7 +41,7 @@ export interface Advice {
   /** 用于 React key；解析时按 target 字符串 + 序号生成。 */
   id: string;
   target: AdviceTarget;
-  /** 玩家原句片段；「未定」字段为空字符串。 */
+  /** 玩家原句片段；字段留空时为空字符串。 */
   quote: string;
   /** 一句话，为什么这么改。 */
   why: string;
@@ -54,7 +53,6 @@ export interface ResolvedAdviceField {
   wire: string;
   label: string;
   value: string;
-  status: FieldStatus;
 }
 
 const CHARACTER_FIELDS: ReadonlyArray<{
@@ -181,21 +179,18 @@ export function resolveAdviceTarget(
         wire: formatAdviceTarget(target),
         label: "一句话设定",
         value: bible.oneline,
-        status: bible.oneline.trim() === "" ? "unset" : "set",
       };
     case "firstScene":
       return {
         wire: formatAdviceTarget(target),
         label: "第一个场景",
         value: bible.firstScene,
-        status: bible.firstScene.trim() === "" ? "unset" : "set",
       };
     case "worldName":
       return {
         wire: formatAdviceTarget(target),
         label: "世界 · 名字",
-        value: bible.world.name.value,
-        status: bible.world.name.status,
+        value: bible.world.name,
       };
     case "worldRule": {
       if (target.index === bible.world.rules.items.length) {
@@ -206,7 +201,6 @@ export function resolveAdviceTarget(
           wire: formatAdviceTarget(target),
           label: "世界 · 规则（新增）",
           value: "",
-          status: "unset",
         };
       }
       const rule = bible.world.rules.items[target.index];
@@ -217,7 +211,6 @@ export function resolveAdviceTarget(
         wire: formatAdviceTarget(target),
         label: `世界 · 规则 ${target.index + 1}`,
         value: rule,
-        status: rule.trim() === "" ? bible.world.rules.status : "set",
       };
     }
     case "character": {
@@ -231,8 +224,7 @@ export function resolveAdviceTarget(
       return {
         wire: formatAdviceTarget(target),
         label: `${displayName(character, index)} · ${CHARACTER_FIELD_LABELS[target.field]}`,
-        value: character[target.field].value,
-        status: character[target.field].status,
+        value: character[target.field],
       };
     }
     case "relationship": {
@@ -253,8 +245,7 @@ export function resolveAdviceTarget(
       return {
         wire: formatAdviceTarget(target),
         label: `${from} × ${to} · ${RELATIONSHIP_FIELD_LABELS[target.field]}`,
-        value: relationship[target.field].value,
-        status: relationship[target.field].status,
+        value: relationship[target.field],
       };
     }
   }

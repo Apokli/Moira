@@ -4,8 +4,14 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
-import WorldAdvisor, { adviceStepOf } from "@/components/WorldAdvisor";
-import type { AdviceTarget } from "@/lib/advice";
+import AdviceButton, {
+  type AdviceButtonProps,
+} from "@/components/AdviceButton";
+import {
+  adviceLimitFor,
+  formatAdviceTarget,
+  type AdviceTarget,
+} from "@/lib/advice";
 import { saveGenerated } from "@/lib/generated-storage";
 import { parseStory, type Story } from "@/lib/story";
 import {
@@ -13,17 +19,12 @@ import {
   HARSHNESS_LEVELS,
   RELATIONSHIP_KINDS,
   RELATIONSHIP_KIND_LABELS,
-  STATUS_LABELS,
   TONES,
   TONE_LABELS,
   WORLD_LIMITS,
   parseWorldBible,
   type Character,
-  type FieldStatus,
   type Harshness,
-  type OptionalChoice,
-  type OptionalList,
-  type OptionalText,
   type Relationship,
   type RelationshipKind,
   type StepNumber,
@@ -61,102 +62,37 @@ interface ValidationIssue {
   message: string;
 }
 
-function emptyText(): OptionalText {
-  return { value: "", status: "unset" };
+function cleanText(value: string): string {
+  return value.trim();
 }
 
-function emptyChoice<T extends string>(): OptionalChoice<T> {
-  return { value: "", status: "unset" };
-}
-
-function emptyList<T>(): OptionalList<T> {
-  return { items: [], status: "unset" };
-}
-
-/** 输入内容就自动变成「已指定」，清空则回到「未定」。 */
-function withTextValue(current: OptionalText, value: string): OptionalText {
-  return { value, status: value.trim() === "" ? "unset" : "set" };
-}
-
-/** 状态按钮只用于空字段；从「交给你」切回「未定」不会凭空产生内容。 */
-function withTextStatus(
-  _current: OptionalText,
-  status: "unset" | "delegate",
-): OptionalText {
-  return { value: "", status };
-}
-
-function chooseValue<T extends string>(
-  _current: OptionalChoice<T>,
-  value: T | "",
-): OptionalChoice<T> {
-  return { value, status: value === "" ? "unset" : "set" };
-}
-
-/** 列表有内容即「已指定」，清空即「未定」。 */
-function listWith<T>(items: T[]): OptionalList<T> {
-  return { items, status: items.length > 0 ? "set" : "unset" };
-}
-
-function cleanText(field: OptionalText): OptionalText {
-  const value = field.value.trim();
-  if (value !== "") {
-    return { value, status: "set" };
-  }
+function cleanRules(items: string[]): { items: string[] } {
   return {
-    value: "",
-    status: field.status === "delegate" ? "delegate" : "unset",
+    items: items.map((rule) => rule.trim()).filter((rule) => rule !== ""),
   };
 }
 
-function cleanChoice<T extends string>(
-  field: OptionalChoice<T>,
-): OptionalChoice<T> {
-  if (field.value !== "") {
-    return { value: field.value, status: "set" };
-  }
-  return {
-    value: "",
-    status: field.status === "delegate" ? "delegate" : "unset",
-  };
-}
-
-function cleanRules(field: OptionalList<string>): OptionalList<string> {
-  const items = field.items
-    .map((rule) => rule.trim())
-    .filter((rule) => rule !== "");
-  if (items.length > 0) {
-    return { items, status: "set" };
-  }
-  return {
-    items: [],
-    status: field.status === "delegate" ? "delegate" : "unset",
-  };
-}
-
-function optionalTextDisplay(field: OptionalText): string {
-  return field.value.trim() !== "" ? field.value : STATUS_LABELS[field.status];
+function optionalTextDisplay(value: string): string {
+  return value.trim() !== "" ? value : "未填";
 }
 
 function optionalChoiceDisplay<T extends string>(
-  field: OptionalChoice<T>,
+  value: T | "",
   labels: Record<T, string>,
 ): string {
-  return field.value !== ""
-    ? labels[field.value]
-    : STATUS_LABELS[field.status];
+  return value !== "" ? labels[value] : "未填";
 }
 
 function createEmptyCharacter(): Character {
   return {
     id: crypto.randomUUID(),
     name: "",
-    identity: emptyText(),
-    wants: emptyText(),
-    fears: emptyText(),
-    knows: emptyText(),
-    savesEffort: emptyText(),
-    body: emptyText(),
+    identity: "",
+    wants: "",
+    fears: "",
+    knows: "",
+    savesEffort: "",
+    body: "",
   };
 }
 
@@ -170,13 +106,13 @@ function createEmptyBible(): WorldBible {
     oneline: "",
     firstScene: "",
     world: {
-      name: emptyText(),
-      tone: emptyChoice(),
-      harshness: emptyChoice(),
-      rules: emptyList(),
+      name: "",
+      tone: "",
+      harshness: "",
+      rules: { items: [] },
     },
     characters: [createEmptyCharacter()],
-    relationships: emptyList(),
+    relationships: { items: [] },
   };
 }
 
@@ -221,7 +157,7 @@ function validateStep(step: StepNumber, bible: WorldBible): ValidationIssue[] {
   }
 
   if (step === 2) {
-    if (world.name.value.length > WORLD_LIMITS.worldName) {
+    if (world.name.length > WORLD_LIMITS.worldName) {
       issues.push({
         key: "world.name",
         message: `名字最多 ${WORLD_LIMITS.worldName} 字。`,
@@ -283,7 +219,7 @@ function validateStep(step: StepNumber, bible: WorldBible): ValidationIssue[] {
       }
 
       for (const check of checks) {
-        if (character[check.field].value.length > check.limit) {
+        if (character[check.field].length > check.limit) {
           issues.push({
             key: `characters.${character.id}.${check.field}`,
             message: `${prefix}：${check.label}最多 ${check.limit} 字。`,
@@ -346,13 +282,13 @@ function validateStep(step: StepNumber, bible: WorldBible): ValidationIssue[] {
         });
       }
 
-      if (relationship.tension.value.length > WORLD_LIMITS.tension) {
+      if (relationship.tension.length > WORLD_LIMITS.tension) {
         issues.push({
           key: `relationships.${relationship.id}.tension`,
           message: `${prefix}：一句张力最多 ${WORLD_LIMITS.tension} 字。`,
         });
       }
-      if (relationship.debt.value.length > WORLD_LIMITS.debt) {
+      if (relationship.debt.length > WORLD_LIMITS.debt) {
         issues.push({
           key: `relationships.${relationship.id}.debt`,
           message: `${prefix}：谁欠谁最多 ${WORLD_LIMITS.debt} 字。`,
@@ -397,54 +333,66 @@ function readServerError(payload: unknown): string | null {
   return typeof error === "string" && error.trim() !== "" ? error : null;
 }
 
+/** 建议里的 target 对象转成线上字符串；结构不对时返回 null。 */
+function adviceWireOf(target: unknown): string | null {
+  if (typeof target !== "object" || target === null) {
+    return null;
+  }
+  const record = target as Record<string, unknown>;
+  switch (record.kind) {
+    case "oneline":
+      return "oneline";
+    case "firstScene":
+      return "firstScene";
+    case "worldName":
+      return "world.name";
+    case "worldRule":
+      return typeof record.index === "number" && Number.isInteger(record.index)
+        ? `world.rules[${record.index}]`
+        : null;
+    case "character":
+      return typeof record.characterId === "string" &&
+        typeof record.field === "string"
+        ? `character:${record.characterId}:${record.field}`
+        : null;
+    case "relationship":
+      return typeof record.relationshipId === "string" &&
+        typeof record.field === "string"
+        ? `relationship:${record.relationshipId}:${record.field}`
+        : null;
+    default:
+      return null;
+  }
+}
+
+/** 顾问接口里落在指定字段上的第一条建议；没有就返回空字符串。 */
+function firstProposal(payload: unknown, wire: string): string {
+  if (typeof payload !== "object" || payload === null) {
+    return "";
+  }
+  const suggestions = (payload as { suggestions?: unknown }).suggestions;
+  if (!Array.isArray(suggestions)) {
+    return "";
+  }
+  for (const suggestion of suggestions) {
+    if (typeof suggestion !== "object" || suggestion === null) {
+      continue;
+    }
+    const record = suggestion as Record<string, unknown>;
+    if (adviceWireOf(record.target) !== wire) {
+      continue;
+    }
+    return typeof record.proposal === "string" ? record.proposal.trim() : "";
+  }
+  return "";
+}
+
 function fieldClassName(invalid: boolean): string {
   return [
     "w-full min-h-[44px] rounded-md border bg-surface px-3 py-2.5 font-serif text-[0.95rem] leading-relaxed text-ink transition-colors",
     "placeholder:text-muted/60 focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none",
     invalid ? "border-red-400/70" : "border-line",
   ].join(" ");
-}
-
-function StatusControl({
-  status,
-  label,
-  onChange,
-}: {
-  status: FieldStatus;
-  label: string;
-  onChange: (status: "unset" | "delegate") => void;
-}) {
-  if (status === "set") {
-    return (
-      <span className="shrink-0 text-[0.7rem] tracking-wide text-accent">
-        已指定
-      </span>
-    );
-  }
-
-  return (
-    <div
-      role="group"
-      aria-label={`${label}的状态`}
-      className="inline-flex shrink-0 overflow-hidden rounded-md border border-line"
-    >
-      {(["unset", "delegate"] as const).map((option) => (
-        <button
-          key={option}
-          type="button"
-          aria-pressed={status === option}
-          onClick={() => onChange(option)}
-          className={`min-h-[44px] min-w-[44px] px-2.5 text-[0.68rem] transition-colors focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none sm:min-h-[30px] sm:px-2 ${
-            status === option
-              ? "bg-accent/15 text-accent"
-              : "text-muted hover:text-ink"
-          }`}
-        >
-          {STATUS_LABELS[option]}
-        </button>
-      ))}
-    </div>
-  );
 }
 
 interface FieldProps {
@@ -459,8 +407,7 @@ interface FieldProps {
   placeholder?: string;
   hint?: string;
   error?: string;
-  status?: FieldStatus;
-  onStatusChange?: (status: "unset" | "delegate") => void;
+  advice?: AdviceButtonProps;
 }
 
 function Field({
@@ -475,8 +422,7 @@ function Field({
   placeholder,
   hint,
   error,
-  status,
-  onStatusChange,
+  advice,
 }: FieldProps) {
   const hintId = `${id}-hint`;
   const errorId = `${id}-error`;
@@ -496,18 +442,9 @@ function Field({
             </span>
           ) : null}
         </label>
-        <div className="flex items-center gap-2">
-          <span className="shrink-0 text-[0.7rem] text-muted" aria-hidden="true">
-            {value.length}/{maxLength}
-          </span>
-          {status && onStatusChange ? (
-            <StatusControl
-              status={status}
-              label={label}
-              onChange={onStatusChange}
-            />
-          ) : null}
-        </div>
+        <span className="shrink-0 text-[0.7rem] text-muted" aria-hidden="true">
+          {value.length}/{maxLength}
+        </span>
       </div>
       {hint ? (
         <p id={hintId} className="mt-1 text-xs leading-relaxed text-muted">
@@ -541,6 +478,7 @@ function Field({
           className={`${fieldClassName(Boolean(error))} mt-2`}
         />
       )}
+      {advice ? <AdviceButton {...advice} /> : null}
       {error ? (
         <p id={errorId} role="alert" className="mt-1.5 text-sm text-red-300">
           {error}
@@ -554,9 +492,8 @@ interface OptionalChipsProps<T extends string> {
   id: string;
   label: string;
   options: ReadonlyArray<{ value: T; label: string }>;
-  field: OptionalChoice<T>;
+  value: T | "";
   onChange: (value: T | "") => void;
-  onStatusChange: (status: "unset" | "delegate") => void;
   hint?: string;
   error?: string;
 }
@@ -565,9 +502,8 @@ function OptionalChips<T extends string>({
   id,
   label,
   options,
-  field,
+  value,
   onChange,
-  onStatusChange,
   hint,
   error,
 }: OptionalChipsProps<T>) {
@@ -592,11 +528,10 @@ function OptionalChips<T extends string>({
         <span id={labelId} className="text-sm text-ink/90">
           {label}
         </span>
-        <StatusControl status={field.status} label={label} onChange={onStatusChange} />
       </div>
       <div className="mt-2 flex flex-wrap gap-2">
         {options.map((option) => {
-          const selected = field.value === option.value;
+          const selected = value === option.value;
           return (
             <button
               key={option.value}
@@ -704,6 +639,8 @@ export default function CreatePage() {
   const [confirmClear, setConfirmClear] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
+  const [advicePending, setAdvicePending] = useState<string | null>(null);
+  const [adviceErrors, setAdviceErrors] = useState<Record<string, string>>({});
 
   // 挂载后再读存储，避免服务端渲染与客户端生成的 id 不一致。
   useEffect(() => {
@@ -769,22 +706,7 @@ export default function CreatePage() {
             ...previous,
             world: {
               ...previous.world,
-              name: withTextValue(previous.world.name, value),
-            },
-          }
-        : previous,
-    );
-    markDirty();
-  }
-
-  function updateWorldNameStatus(status: "unset" | "delegate") {
-    setBible((previous) =>
-      previous
-        ? {
-            ...previous,
-            world: {
-              ...previous.world,
-              name: withTextStatus(previous.world.name, status),
+              name: value,
             },
           }
         : previous,
@@ -799,22 +721,7 @@ export default function CreatePage() {
             ...previous,
             world: {
               ...previous.world,
-              tone: chooseValue(previous.world.tone, value),
-            },
-          }
-        : previous,
-    );
-    markDirty();
-  }
-
-  function updateToneStatus(status: "unset" | "delegate") {
-    setBible((previous) =>
-      previous
-        ? {
-            ...previous,
-            world: {
-              ...previous.world,
-              tone: { value: "", status },
+              tone: value,
             },
           }
         : previous,
@@ -829,22 +736,7 @@ export default function CreatePage() {
             ...previous,
             world: {
               ...previous.world,
-              harshness: chooseValue(previous.world.harshness, value),
-            },
-          }
-        : previous,
-    );
-    markDirty();
-  }
-
-  function updateHarshnessStatus(status: "unset" | "delegate") {
-    setBible((previous) =>
-      previous
-        ? {
-            ...previous,
-            world: {
-              ...previous.world,
-              harshness: { value: "", status },
+              harshness: value,
             },
           }
         : previous,
@@ -857,25 +749,43 @@ export default function CreatePage() {
       previous
         ? {
             ...previous,
-            world: { ...previous.world, rules: listWith(items) },
+            world: { ...previous.world, rules: { items } },
           }
         : previous,
     );
     markDirty();
   }
 
-  function updateRulesStatus(status: "unset" | "delegate") {
-    setBible((previous) =>
-      previous
-        ? {
-            ...previous,
-            world: {
-              ...previous.world,
-              rules: { items: [], status },
+  function applyRuleProposal(index: number, proposal: string) {
+    setBible((previous) => {
+      if (!previous || index < 0) {
+        return previous;
+      }
+      const rules = previous.world.rules.items;
+      if (index < rules.length) {
+        return {
+          ...previous,
+          world: {
+            ...previous.world,
+            rules: {
+              items: rules.map((rule, ruleIndex) =>
+                ruleIndex === index ? proposal : rule,
+              ),
             },
-          }
-        : previous,
-    );
+          },
+        };
+      }
+      if (index === rules.length && rules.length < WORLD_LIMITS.rules) {
+        return {
+          ...previous,
+          world: {
+            ...previous.world,
+            rules: { items: [...rules, proposal] },
+          },
+        };
+      }
+      return previous;
+    });
     markDirty();
   }
 
@@ -904,33 +814,7 @@ export default function CreatePage() {
             ...previous,
             characters: previous.characters.map((character) =>
               character.id === id
-                ? ({
-                    ...character,
-                    [field]: withTextValue(character[field], value),
-                  } as Character)
-                : character,
-            ),
-          }
-        : previous,
-    );
-    markDirty();
-  }
-
-  function updateCharacterTextStatus(
-    id: string,
-    field: CharacterTextField,
-    status: "unset" | "delegate",
-  ) {
-    setBible((previous) =>
-      previous
-        ? {
-            ...previous,
-            characters: previous.characters.map((character) =>
-              character.id === id
-                ? ({
-                    ...character,
-                    [field]: withTextStatus(character[field], status),
-                  } as Character)
+                ? ({ ...character, [field]: value } as Character)
                 : character,
             ),
           }
@@ -966,7 +850,7 @@ export default function CreatePage() {
         characters: previous.characters.filter(
           (character) => character.id !== id,
         ),
-        relationships: listWith(remainingRelationships),
+        relationships: { items: remainingRelationships },
       };
     });
     setCollapsed((previous) => {
@@ -1017,33 +901,7 @@ export default function CreatePage() {
                 relationship.id === id
                   ? {
                       ...relationship,
-                      [field]: withTextValue(relationship[field], value),
-                    }
-                  : relationship,
-              ),
-            },
-          }
-        : previous,
-    );
-    markDirty();
-  }
-
-  function updateRelationshipTextStatus(
-    id: string,
-    field: RelationshipTextField,
-    status: "unset" | "delegate",
-  ) {
-    setBible((previous) =>
-      previous
-        ? {
-            ...previous,
-            relationships: {
-              ...previous.relationships,
-              items: previous.relationships.items.map((relationship) =>
-                relationship.id === id
-                  ? {
-                      ...relationship,
-                      [field]: withTextStatus(relationship[field], status),
+                      [field]: value,
                     }
                   : relationship,
               ),
@@ -1065,17 +923,19 @@ export default function CreatePage() {
       }
       return {
         ...previous,
-        relationships: listWith([
-          ...previous.relationships.items,
-          {
-            id: crypto.randomUUID(),
-            fromId: previous.characters[0].id,
-            toId: previous.characters[1].id,
-            kind: "opposed",
-            tension: emptyText(),
-            debt: emptyText(),
-          },
-        ]),
+        relationships: {
+          items: [
+            ...previous.relationships.items,
+            {
+              id: crypto.randomUUID(),
+              fromId: previous.characters[0].id,
+              toId: previous.characters[1].id,
+              kind: "opposed",
+              tension: "",
+              debt: "",
+            },
+          ],
+        },
       };
     });
     markDirty();
@@ -1086,38 +946,19 @@ export default function CreatePage() {
       previous
         ? {
             ...previous,
-            relationships: listWith(
-              previous.relationships.items.filter(
+            relationships: {
+              items: previous.relationships.items.filter(
                 (relationship) => relationship.id !== id,
               ),
-            ),
+            },
           }
         : previous,
     );
     markDirty();
   }
 
-  function updateRelationshipsStatus(status: "unset" | "delegate") {
-    setBible((previous) =>
-      previous
-        ? {
-            ...previous,
-            relationships: { items: [], status },
-          }
-        : previous,
-    );
-    markDirty();
-  }
-
-  /**
-   * 顾问建议只在这里写入：按 target 落到具体字段，并把状态置为「已指定」。
-   * 目标人物/关系/规则已不存在时静默忽略，不报错、不崩。
-   */
-  function applyAdvice(target: AdviceTarget, proposal: string) {
-    if (!bible) {
-      return;
-    }
-
+  /** 把建议写进目标字段；目标已不存在时静默忽略。 */
+  function writeAdvice(target: AdviceTarget, proposal: string) {
     switch (target.kind) {
       case "oneline":
         updateOneline(proposal);
@@ -1131,55 +972,19 @@ export default function CreatePage() {
         updateWorldName(proposal);
         clearError("world.name");
         break;
-      case "worldRule": {
-        const rules = bible.world.rules.items;
-        if (target.index < 0) {
-          return;
-        }
-        if (target.index < rules.length) {
-          updateRules(
-            rules.map((rule, index) =>
-              index === target.index ? proposal : rule,
-            ),
-          );
-        } else if (
-          target.index === rules.length &&
-          rules.length < WORLD_LIMITS.rules
-        ) {
-          updateRules([...rules, proposal]);
-        } else {
-          return;
-        }
+      case "worldRule":
+        applyRuleProposal(target.index, proposal);
         clearError(`world.rules.${target.index}`);
         break;
-      }
-      case "character": {
-        if (
-          !bible.characters.some(
-            (character) => character.id === target.characterId,
-          )
-        ) {
-          return;
-        }
+      case "character":
         updateCharacterText(target.characterId, target.field, proposal);
         clearError(`characters.${target.characterId}.${target.field}`);
         break;
-      }
-      case "relationship": {
-        if (
-          !bible.relationships.items.some(
-            (relationship) => relationship.id === target.relationshipId,
-          )
-        ) {
-          return;
-        }
+      case "relationship":
         updateRelationshipText(target.relationshipId, target.field, proposal);
         clearError(`relationships.${target.relationshipId}.${target.field}`);
         break;
-      }
     }
-
-    revealAdviceTarget(target);
   }
 
   /** 建议写入的输入元素 id；目标不存在时查不到元素，调用方跳过。 */
@@ -1202,28 +1007,95 @@ export default function CreatePage() {
     }
   }
 
-  /**
-   * 写入后把目标字段滚到视野中央并短暂描边。
-   * 目标不在当前步骤时不滚动、不抢焦点，由顾问卡片提示在第几步能看到。
-   */
-  function revealAdviceTarget(target: AdviceTarget) {
-    if (adviceStepOf(target) !== step) {
-      return;
-    }
-    const id = adviceFieldId(target);
+  /** 写入后让这一格短暂描边，玩家能看到刚才改的是哪里。 */
+  function flashAdviceField(id: string) {
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         const element = document.getElementById(id);
         if (!element) {
           return;
         }
-        element.scrollIntoView({ block: "center", behavior: "smooth" });
         element.classList.add("ring-2", "ring-accent/60");
         window.setTimeout(() => {
           element.classList.remove("ring-2", "ring-accent/60");
         }, 1200);
       });
     });
+  }
+
+  async function requestAdvice(target: AdviceTarget) {
+    if (!bible || advicePending !== null) {
+      return;
+    }
+
+    const key = formatAdviceTarget(target);
+    setAdvicePending(key);
+    setAdviceErrors((previous) => {
+      if (!(key in previous)) {
+        return previous;
+      }
+      const next = { ...previous };
+      delete next[key];
+      return next;
+    });
+
+    try {
+      const response = await fetch("/api/advise", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bible, focus: key }),
+      });
+
+      let payload: unknown = null;
+      try {
+        payload = await response.json();
+      } catch {
+        payload = null;
+      }
+
+      if (!response.ok) {
+        throw new Error(
+          readServerError(payload) ?? `请求失败（${response.status}），请稍后再试。`,
+        );
+      }
+
+      const proposal = firstProposal(payload, key).slice(
+        0,
+        adviceLimitFor(target),
+      );
+      if (proposal.trim() === "") {
+        throw new Error("模型没有给出可用的内容，请再试一次。");
+      }
+
+      writeAdvice(target, proposal);
+      flashAdviceField(adviceFieldId(target));
+    } catch (error) {
+      setAdviceErrors((previous) => ({
+        ...previous,
+        [key]:
+          error instanceof Error && error.message.trim() !== ""
+            ? error.message
+            : "请求失败，请稍后再试。",
+      }));
+    } finally {
+      setAdvicePending(null);
+    }
+  }
+
+  function adviceButtonProps(
+    target: AdviceTarget,
+    label: string,
+  ): AdviceButtonProps {
+    const key = formatAdviceTarget(target);
+    return {
+      label,
+      busy: advicePending === key,
+      disabled: advicePending !== null,
+      error: adviceErrors[key],
+      onClick: () => {
+        void requestAdvice(target);
+      },
+    };
   }
 
   function toggleCharacter(id: string) {
@@ -1322,9 +1194,9 @@ export default function CreatePage() {
       firstScene: source.firstScene.trim(),
       world: {
         name: cleanText(source.world.name),
-        tone: cleanChoice(source.world.tone),
-        harshness: cleanChoice(source.world.harshness),
-        rules: cleanRules(source.world.rules),
+        tone: source.world.tone,
+        harshness: source.world.harshness,
+        rules: cleanRules(source.world.rules.items),
       },
       characters: source.characters.map((character) => ({
         ...character,
@@ -1336,23 +1208,13 @@ export default function CreatePage() {
         savesEffort: cleanText(character.savesEffort),
         body: cleanText(character.body),
       })),
-      relationships: (() => {
-        const items = source.relationships.items.map((relationship) => ({
+      relationships: {
+        items: source.relationships.items.map((relationship) => ({
           ...relationship,
           tension: cleanText(relationship.tension),
           debt: cleanText(relationship.debt),
-        }));
-        if (items.length > 0) {
-          return { items, status: "set" as const };
-        }
-        return {
-          items: [],
-          status:
-            source.relationships.status === "delegate"
-              ? ("delegate" as const)
-              : ("unset" as const),
-        };
-      })(),
+        })),
+      },
     };
   }
 
@@ -1513,6 +1375,7 @@ export default function CreatePage() {
           hint="这部小说，用一句话说，是谁想要什么？写不出就先写你现在最想看到的一个场面，我替你压成一句。"
           placeholder="例如：一个守夜人想留住第三次重复的夜晚。"
           error={errors.oneline}
+          advice={adviceButtonProps({ kind: "oneline" }, "一句话设定")}
           onChange={(value) => {
             updateOneline(value);
             clearError("oneline");
@@ -1530,6 +1393,7 @@ export default function CreatePage() {
           hint="你脑子里最先有的那个画面是什么？谁在哪、在做什么？"
           placeholder="例如：凌晨三点，她站在街口的雨里，等一个不会来的人。"
           error={errors.firstScene}
+          advice={adviceButtonProps({ kind: "firstScene" }, "第一个场景")}
           onChange={(value) => {
             updateFirstScene(value);
             clearError("firstScene");
@@ -1545,20 +1409,16 @@ export default function CreatePage() {
         <StepHeading
           number={2}
           title="世界"
-          hint="从这里开始没有必填项。空白时请选「未定」或「交给你」：前者是别替你决定，后者是请向导补。"
+          hint="从这里开始没有必填项。留空的地方由模型决定。"
         />
 
         <Field
           id="field-world-name"
           label="名字"
-          value={world.name.value}
+          value={world.name}
           maxLength={WORLD_LIMITS.worldName}
           placeholder="留空就显示「未命名世界」"
-          status={world.name.status}
-          onStatusChange={(status) => {
-            updateWorldNameStatus(status);
-            clearError("world.name");
-          }}
+          advice={adviceButtonProps({ kind: "worldName" }, "世界名字")}
           error={errors["world.name"]}
           onChange={(value) => {
             updateWorldName(value);
@@ -1570,13 +1430,9 @@ export default function CreatePage() {
           id="field-world-tone"
           label="基调"
           options={TONES}
-          field={world.tone}
+          value={world.tone}
           onChange={(value) => {
             updateTone(value);
-            clearError("world.tone");
-          }}
-          onStatusChange={(status) => {
-            updateToneStatus(status);
             clearError("world.tone");
           }}
           hint="再点一次已选中的选项可以留空。"
@@ -1587,13 +1443,9 @@ export default function CreatePage() {
           id="field-world-harshness"
           label="世界恶劣度"
           options={HARSHNESS_LEVELS}
-          field={world.harshness}
+          value={world.harshness}
           onChange={(value) => {
             updateHarshness(value);
-            clearError("world.harshness");
-          }}
-          onStatusChange={(status) => {
-            updateHarshnessStatus(status);
             clearError("world.harshness");
           }}
           hint="冲突从哪来、代价有多真。再点一次可留空。"
@@ -1611,14 +1463,6 @@ export default function CreatePage() {
             <span id="world-rules-label" className="text-sm text-ink/90">
               规则（可选）
             </span>
-            <StatusControl
-              status={world.rules.status}
-              label="规则"
-              onChange={(status) => {
-                updateRulesStatus(status);
-                clearError("world.rules");
-              }}
-            />
           </div>
           <p className="mt-1 text-xs leading-relaxed text-muted">
             最多 {WORLD_LIMITS.rules} 条，每条 {WORLD_LIMITS.rule} 字。写这个世界里不可能的事，或一旦发生就不会回头的事。
@@ -1629,29 +1473,35 @@ export default function CreatePage() {
               const key = `world.rules.${index}`;
               return (
                 <div key={index}>
-                  <div className="flex items-start gap-2">
-                    <label htmlFor={`field-world-rules-${index}`} className="sr-only">
-                      第 {index + 1} 条规则
-                    </label>
-                    <input
-                      id={`field-world-rules-${index}`}
-                      type="text"
-                      value={rule}
-                      maxLength={WORLD_LIMITS.rule}
-                      aria-invalid={errors[key] ? true : undefined}
-                      aria-describedby={
-                        errors[key] ? `field-world-rules-${index}-error` : undefined
-                      }
-                      placeholder="例如：说出死者的名字，就会听见回答。"
-                      onChange={(event) => {
-                        updateRules(
-                          world.rules.items.map((item, itemIndex) =>
-                            itemIndex === index ? event.target.value : item,
-                          ),
-                        );
-                        clearError(key);
-                      }}
-                      className={`${fieldClassName(Boolean(errors[key]))} flex-1`}
+                  <label htmlFor={`field-world-rules-${index}`} className="sr-only">
+                    第 {index + 1} 条规则
+                  </label>
+                  <input
+                    id={`field-world-rules-${index}`}
+                    type="text"
+                    value={rule}
+                    maxLength={WORLD_LIMITS.rule}
+                    aria-invalid={errors[key] ? true : undefined}
+                    aria-describedby={
+                      errors[key] ? `field-world-rules-${index}-error` : undefined
+                    }
+                    placeholder="例如：说出死者的名字，就会听见回答。"
+                    onChange={(event) => {
+                      updateRules(
+                        world.rules.items.map((item, itemIndex) =>
+                          itemIndex === index ? event.target.value : item,
+                        ),
+                      );
+                      clearError(key);
+                    }}
+                    className={fieldClassName(Boolean(errors[key]))}
+                  />
+                  <div className="mt-1.5 flex flex-wrap items-start justify-end gap-2">
+                    <AdviceButton
+                      {...adviceButtonProps(
+                        { kind: "worldRule", index },
+                        `规则 ${index + 1}`,
+                      )}
                     />
                     <button
                       type="button"
@@ -1727,7 +1577,7 @@ export default function CreatePage() {
         <StepHeading
           number={3}
           title="人物"
-          hint="第一个是主角，也就是用户操控的那个人。名字必填；其他字段可以空着，并标明是「未定」还是「交给你」。"
+          hint="第一个是主角，也就是用户操控的那个人。名字必填；其他字段可以空着，留空由模型决定。"
         />
 
         <div className="space-y-4">
@@ -1806,17 +1656,16 @@ export default function CreatePage() {
                     <Field
                       id={fieldId(`characters.${character.id}.identity`)}
                       label="谁、多大、干什么"
-                      value={character.identity.value}
+                      value={character.identity}
                       maxLength={WORLD_LIMITS.identity}
-                      status={character.identity.status}
-                      onStatusChange={(status) => {
-                        updateCharacterTextStatus(
-                          character.id,
-                          "identity",
-                          status,
-                        );
-                        clearError(`characters.${character.id}.identity`);
-                      }}
+                      advice={adviceButtonProps(
+                        {
+                          kind: "character",
+                          characterId: character.id,
+                          field: "identity",
+                        },
+                        "谁、多大、干什么",
+                      )}
                       error={errors[`characters.${character.id}.identity`]}
                       onChange={(value) => {
                         updateCharacterText(
@@ -1832,17 +1681,16 @@ export default function CreatePage() {
                       <Field
                         id={fieldId(`characters.${character.id}.wants`)}
                         label="想要什么"
-                        value={character.wants.value}
+                        value={character.wants}
                         maxLength={WORLD_LIMITS.wants}
-                        status={character.wants.status}
-                        onStatusChange={(status) => {
-                          updateCharacterTextStatus(
-                            character.id,
-                            "wants",
-                            status,
-                          );
-                          clearError(`characters.${character.id}.wants`);
-                        }}
+                        advice={adviceButtonProps(
+                          {
+                            kind: "character",
+                            characterId: character.id,
+                            field: "wants",
+                          },
+                          "想要什么",
+                        )}
                         error={errors[`characters.${character.id}.wants`]}
                         onChange={(value) => {
                           updateCharacterText(character.id, "wants", value);
@@ -1852,18 +1700,17 @@ export default function CreatePage() {
                       <Field
                         id={fieldId(`characters.${character.id}.fears`)}
                         label="害怕什么"
-                        value={character.fears.value}
+                        value={character.fears}
                         maxLength={WORLD_LIMITS.fears}
                         hint="怕什么可以跳过。"
-                        status={character.fears.status}
-                        onStatusChange={(status) => {
-                          updateCharacterTextStatus(
-                            character.id,
-                            "fears",
-                            status,
-                          );
-                          clearError(`characters.${character.id}.fears`);
-                        }}
+                        advice={adviceButtonProps(
+                          {
+                            kind: "character",
+                            characterId: character.id,
+                            field: "fears",
+                          },
+                          "害怕什么",
+                        )}
                         error={errors[`characters.${character.id}.fears`]}
                         onChange={(value) => {
                           updateCharacterText(character.id, "fears", value);
@@ -1876,18 +1723,17 @@ export default function CreatePage() {
                       <Field
                         id={fieldId(`characters.${character.id}.knows`)}
                         label="知道什么"
-                        value={character.knows.value}
+                        value={character.knows}
                         maxLength={WORLD_LIMITS.knows}
                         hint="他知道谁的名字、不知道哪件事、误以为什么。"
-                        status={character.knows.status}
-                        onStatusChange={(status) => {
-                          updateCharacterTextStatus(
-                            character.id,
-                            "knows",
-                            status,
-                          );
-                          clearError(`characters.${character.id}.knows`);
-                        }}
+                        advice={adviceButtonProps(
+                          {
+                            kind: "character",
+                            characterId: character.id,
+                            field: "knows",
+                          },
+                          "知道什么",
+                        )}
                         error={errors[`characters.${character.id}.knows`]}
                         onChange={(value) => {
                           updateCharacterText(character.id, "knows", value);
@@ -1897,20 +1743,17 @@ export default function CreatePage() {
                       <Field
                         id={fieldId(`characters.${character.id}.savesEffort`)}
                         label="怎么省力"
-                        value={character.savesEffort.value}
+                        value={character.savesEffort}
                         maxLength={WORLD_LIMITS.savesEffort}
                         hint="她怎么省掉犹豫，比如「用已经想好了省掉犹豫」。"
-                        status={character.savesEffort.status}
-                        onStatusChange={(status) => {
-                          updateCharacterTextStatus(
-                            character.id,
-                            "savesEffort",
-                            status,
-                          );
-                          clearError(
-                            `characters.${character.id}.savesEffort`,
-                          );
-                        }}
+                        advice={adviceButtonProps(
+                          {
+                            kind: "character",
+                            characterId: character.id,
+                            field: "savesEffort",
+                          },
+                          "怎么省力",
+                        )}
                         error={errors[`characters.${character.id}.savesEffort`]}
                         onChange={(value) => {
                           updateCharacterText(
@@ -1928,18 +1771,17 @@ export default function CreatePage() {
                     <Field
                       id={fieldId(`characters.${character.id}.body`)}
                       label="外形或身体的一句话"
-                      value={character.body.value}
+                      value={character.body}
                       maxLength={WORLD_LIMITS.body}
                       hint="只说会反复用到的：身高、比例、穿什么、什么质感。"
-                      status={character.body.status}
-                      onStatusChange={(status) => {
-                        updateCharacterTextStatus(
-                          character.id,
-                          "body",
-                          status,
-                        );
-                        clearError(`characters.${character.id}.body`);
-                      }}
+                      advice={adviceButtonProps(
+                        {
+                          kind: "character",
+                          characterId: character.id,
+                          field: "body",
+                        },
+                        "外形或身体的一句话",
+                      )}
                       error={errors[`characters.${character.id}.body`]}
                       onChange={(value) => {
                         updateCharacterText(character.id, "body", value);
@@ -1996,19 +1838,9 @@ export default function CreatePage() {
         />
 
         <div className="rounded-md border border-accent/30 bg-surface px-4 py-3">
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-            <p className="text-sm leading-relaxed text-muted">
-              可以跳过：不加关系也可以开始。
-            </p>
-            <StatusControl
-              status={bible!.relationships.status}
-              label="关系"
-              onChange={(status) => {
-                updateRelationshipsStatus(status);
-                clearError("relationships");
-              }}
-            />
-          </div>
+          <p className="text-sm leading-relaxed text-muted">
+            可以跳过：不加关系也可以开始。
+          </p>
         </div>
 
         {characters.length < 2 ? (
@@ -2171,20 +2003,17 @@ export default function CreatePage() {
                       <Field
                         id={fieldId(`relationships.${relationship.id}.tension`)}
                         label="一句张力"
-                        value={relationship.tension.value}
+                        value={relationship.tension}
                         maxLength={WORLD_LIMITS.tension}
                         hint="可留空。写他们之间最不能说破的那句话。"
-                        status={relationship.tension.status}
-                        onStatusChange={(status) => {
-                          updateRelationshipTextStatus(
-                            relationship.id,
-                            "tension",
-                            status,
-                          );
-                          clearError(
-                            `relationships.${relationship.id}.tension`,
-                          );
-                        }}
+                        advice={adviceButtonProps(
+                          {
+                            kind: "relationship",
+                            relationshipId: relationship.id,
+                            field: "tension",
+                          },
+                          "一句张力",
+                        )}
                         error={errors[`relationships.${relationship.id}.tension`]}
                         onChange={(value) => {
                           updateRelationshipText(
@@ -2200,18 +2029,17 @@ export default function CreatePage() {
                       <Field
                         id={fieldId(`relationships.${relationship.id}.debt`)}
                         label="谁欠谁"
-                        value={relationship.debt.value}
+                        value={relationship.debt}
                         maxLength={WORLD_LIMITS.debt}
                         hint="一个动作、一句没说出口的话、一次没还的让步。"
-                        status={relationship.debt.status}
-                        onStatusChange={(status) => {
-                          updateRelationshipTextStatus(
-                            relationship.id,
-                            "debt",
-                            status,
-                          );
-                          clearError(`relationships.${relationship.id}.debt`);
-                        }}
+                        advice={adviceButtonProps(
+                          {
+                            kind: "relationship",
+                            relationshipId: relationship.id,
+                            field: "debt",
+                          },
+                          "谁欠谁",
+                        )}
                         error={errors[`relationships.${relationship.id}.debt`]}
                         onChange={(value) => {
                           updateRelationshipText(
@@ -2281,62 +2109,8 @@ export default function CreatePage() {
         <StepHeading
           number={5}
           title="确认"
-          hint="回看一下。空字段会标明是「未定」还是「交给你」，两者不会混在一起。"
+          hint="回看一下。空字段会显示「未填」。"
         />
-
-        {saved ? (
-          <div
-            role="status"
-            className="rounded-md border border-accent/40 bg-surface px-4 py-3 text-sm leading-relaxed text-accent"
-          >
-            已保存到本地。{" "}
-            <Link
-              href="/"
-              className="underline decoration-accent/50 underline-offset-4 hover:decoration-accent focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
-            >
-              回到故事
-            </Link>
-          </div>
-        ) : null}
-
-        {formError ? (
-          <p
-            role="alert"
-            className="rounded-md border border-red-400/50 bg-surface px-4 py-3 text-sm leading-relaxed text-red-300"
-          >
-            {formError}
-          </p>
-        ) : null}
-
-        <div className="rounded-md border border-line bg-surface/50 p-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={handleGenerate}
-              disabled={generating}
-              aria-busy={generating}
-              className="flex min-h-[44px] items-center justify-center rounded-md border border-accent/70 bg-accent/10 px-5 text-sm text-accent transition-colors hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {generating ? "正在写…" : "生成第一幕"}
-            </button>
-            <p className="text-xs leading-relaxed text-muted">
-              用当前设定让模型写出第一幕，成功后进入播放页。
-            </p>
-          </div>
-          {generating ? (
-            <p className="mt-2 text-sm leading-relaxed text-muted">
-              正在把世界与人物交给模型，请稍等。
-            </p>
-          ) : null}
-          {generateError ? (
-            <p
-              role="alert"
-              className="mt-3 rounded-md border border-red-400/50 bg-surface px-3 py-2 text-sm leading-relaxed text-red-300"
-            >
-              {generateError}
-            </p>
-          ) : null}
-        </div>
 
         <section
           aria-labelledby="summary-origin-heading"
@@ -2347,10 +2121,10 @@ export default function CreatePage() {
           </h3>
           <dl className="mt-3 space-y-2">
             <SummaryRow label="一句话设定">
-              {bible!.oneline.trim() === "" ? "未填写" : bible!.oneline}
+              {bible!.oneline.trim() === "" ? "未填" : bible!.oneline}
             </SummaryRow>
             <SummaryRow label="第一个场景">
-              {bible!.firstScene.trim() === "" ? "未填写" : bible!.firstScene}
+              {bible!.firstScene.trim() === "" ? "未填" : bible!.firstScene}
             </SummaryRow>
           </dl>
         </section>
@@ -2364,11 +2138,7 @@ export default function CreatePage() {
           </h3>
           <dl className="mt-3 space-y-2">
             <SummaryRow label="名字">
-              {world.name.value.trim() !== ""
-                ? world.name.value
-                : world.name.status === "delegate"
-                  ? "未命名世界（交给你）"
-                  : "未命名世界"}
+              {world.name.trim() !== "" ? world.name : "未填"}
             </SummaryRow>
             <SummaryRow label="基调">
               {optionalChoiceDisplay(world.tone, TONE_LABELS)}
@@ -2379,7 +2149,7 @@ export default function CreatePage() {
             <SummaryRow label="规则">
               {world.rules.items.filter((rule) => rule.trim() !== "").length ===
               0 ? (
-                STATUS_LABELS[world.rules.status]
+                "未填"
               ) : (
                 <ol className="list-decimal space-y-1 pl-4">
                   {world.rules.items
@@ -2451,9 +2221,7 @@ export default function CreatePage() {
             关系（{relationships.length}）
           </h3>
           {relationships.length === 0 ? (
-            <p className="mt-3 text-sm text-muted">
-              {STATUS_LABELS[bible!.relationships.status]}（可以跳过）。
-            </p>
+            <p className="mt-3 text-sm text-muted">未填（可以跳过）。</p>
           ) : (
             <ul className="mt-3 space-y-4">
               {relationships.map((relationship) => {
@@ -2485,6 +2253,30 @@ export default function CreatePage() {
             </ul>
           )}
         </section>
+
+        {saved ? (
+          <div
+            role="status"
+            className="rounded-md border border-accent/40 bg-surface px-4 py-3 text-sm leading-relaxed text-accent"
+          >
+            已保存到本地。{" "}
+            <Link
+              href="/"
+              className="underline decoration-accent/50 underline-offset-4 hover:decoration-accent focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+            >
+              回到故事
+            </Link>
+          </div>
+        ) : null}
+
+        {formError ? (
+          <p
+            role="alert"
+            className="rounded-md border border-red-400/50 bg-surface px-4 py-3 text-sm leading-relaxed text-red-300"
+          >
+            {formError}
+          </p>
+        ) : null}
 
         <div className="flex flex-wrap gap-3">
           <button
@@ -2534,6 +2326,36 @@ export default function CreatePage() {
         <p className="text-xs leading-relaxed text-muted">
           点下方「保存」写入这台设备的浏览器；资料不会上传。
         </p>
+
+        <div className="rounded-md border border-line bg-surface/50 p-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={handleGenerate}
+              disabled={generating}
+              aria-busy={generating}
+              className="flex min-h-[44px] items-center justify-center rounded-md border border-accent/70 bg-accent/10 px-5 text-sm text-accent transition-colors hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {generating ? "正在写…" : "生成第一幕"}
+            </button>
+            <p className="text-xs leading-relaxed text-muted">
+              用当前设定让模型写出第一幕，成功后进入播放页。
+            </p>
+          </div>
+          {generating ? (
+            <p className="mt-2 text-sm leading-relaxed text-muted">
+              正在把世界与人物交给模型，请稍等。
+            </p>
+          ) : null}
+          {generateError ? (
+            <p
+              role="alert"
+              className="mt-3 rounded-md border border-red-400/50 bg-surface px-3 py-2 text-sm leading-relaxed text-red-300"
+            >
+              {generateError}
+            </p>
+          ) : null}
+        </div>
       </section>
     );
   }
@@ -2551,13 +2373,11 @@ export default function CreatePage() {
             创建故事
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-muted">
-            从起点开始。第 2 步起都可以留空，但要选「未定」还是「交给你」；草稿会自动留在浏览器里。
+            从起点开始。第 2 步起都可以留空，留空的地方由模型补；草稿会自动留在浏览器里。
           </p>
         </header>
 
         <Progress step={step} />
-
-        <WorldAdvisor bible={bible} step={step} onApply={applyAdvice} />
 
         {step === 1 ? renderOriginStep() : null}
         {step === 2 ? renderWorldStep() : null}

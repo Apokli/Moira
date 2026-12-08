@@ -12,7 +12,7 @@ import type { WorldBible } from "@/lib/world";
 
 export const ADVICE_SYSTEM_PROMPT = [
   "你是一位帮人搭互动小说世界的编辑。你不写故事，你改设定。",
-  "你只给建议，不替玩家做决定；玩家会逐条选择用不用，所以每条建议必须落在一个具体字段上。",
+  "你只给建议，不替玩家做决定；玩家会挑一条直接写进某一个字段，所以每条建议必须落在一个具体字段上。",
   "判断标准：",
   "1. 一句话设定要有「谁 + 想要什么 + 什么挡住他」，缺一样就补；",
   "2. 第一个场景要立刻产生一个动作或一个选择，不要交代背景；",
@@ -25,7 +25,7 @@ export const ADVICE_SYSTEM_PROMPT = [
   "规则：",
   "- 通常给 3–5 条，按「改了之后对后面叙事影响最大」排序；用户指定单个字段时只给 1–2 条。",
   "- target 只能取用户消息里「可用 target」清单中的值，逐字照抄，不要改写、不要自创。",
-  "- quote 必须逐字复制玩家在该字段里的原句；该字段未定时写空字符串 \"\"。",
+  "- quote 必须逐字复制玩家在该字段里的原句；字段留空时写空字符串 \"\"。",
   "- proposal 是可直接替换进该字段的文字，长度不能超过该字段的上限；不许写「建议增加冲突」这类空话。",
   "- world.name 只写 2–8 个字的店名或地名，不要写句子、不要写解释、不要写世界规则。",
   "- 世界规则请用 world.rules[...] 这个 target（清单里给了「新增」位就往那里写），不要塞进别的字段。",
@@ -47,9 +47,9 @@ function currentValue(target: AdviceTarget, bible: WorldBible): string {
     return "（这个字段已经不存在）";
   }
   if (field.value.trim() === "") {
-    return `（${field.status === "delegate" ? "交给你" : "未定"}）`;
+    return "（留空）";
   }
-  return `${field.value}（${field.status === "set" ? "已指定" : "未定"}）`;
+  return field.value;
 }
 
 /**

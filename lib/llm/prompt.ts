@@ -2,10 +2,6 @@ import {
   HARSHNESS_LABELS,
   RELATIONSHIP_KIND_LABELS,
   TONE_LABELS,
-  type FieldStatus,
-  type OptionalChoice,
-  type OptionalList,
-  type OptionalText,
   type WorldBible,
 } from "@/lib/world";
 
@@ -14,45 +10,29 @@ export interface ChatMessage {
   content: string;
 }
 
-const STATUS_TEXT: Record<FieldStatus, string> = {
-  set: "已指定",
-  delegate: "交给你",
-  unset: "未定",
-};
+const EMPTY_FIELD = "（留空，由你决定）";
 
-function textLine(label: string, field: OptionalText): string {
-  if (field.status === "set") {
-    return `${label}：${field.value}（已指定）`;
-  }
-  return `${label}：（${STATUS_TEXT[field.status]}）`;
+function textLine(label: string, value: string): string {
+  return `${label}：${value.trim() === "" ? EMPTY_FIELD : value}`;
 }
 
-function textValue(field: OptionalText): string {
-  if (field.status === "set") {
-    return `${field.value}（已指定）`;
-  }
-  return `（${STATUS_TEXT[field.status]}）`;
+function textValue(value: string): string {
+  return value.trim() === "" ? EMPTY_FIELD : value;
 }
 
 function choiceLine<T extends string>(
   label: string,
-  field: OptionalChoice<T>,
+  value: T | "",
   labels: Record<T, string>,
 ): string {
-  if (field.status === "set") {
-    return `${label}：${labels[field.value as T]}（已指定）`;
-  }
-  return `${label}：（${STATUS_TEXT[field.status]}）`;
+  return `${label}：${value === "" ? EMPTY_FIELD : labels[value]}`;
 }
 
-function listLines(label: string, field: OptionalList<string>): string[] {
-  if (field.status !== "set" || field.items.length === 0) {
-    return [`${label}：（${STATUS_TEXT[field.status]}）`];
+function listLines(label: string, items: string[]): string[] {
+  if (items.length === 0) {
+    return [`${label}：${EMPTY_FIELD}`];
   }
-  return [
-    `${label}（已指定）：`,
-    ...field.items.map((item) => `- ${item}`),
-  ];
+  return [`${label}：`, ...items.map((item) => `- ${item}`)];
 }
 
 const SYSTEM_PROMPT = [
@@ -66,7 +46,8 @@ const SYSTEM_PROMPT = [
   "选项 id 必须全篇唯一，格式为「场景键-字母」：scene-1-a、scene-1-b、scene-2-a……",
   'start 必须是 "scene-1"；next 只能是 scene-1/scene-2/scene-3 之一。',
   "每场 2–4 段，每段 40–120 字；每个非结束场景正好 2 个选项。",
-  "字段状态必须遵守：标「已指定」的内容必须照办；标「交给你」表示用户授权你自行补写，但必须与其它设定一致；标「未定」表示用户没有授权，不要替用户决定，用模糊的方式绕开。",
+  "玩家写了的内容必须照办，不要推翻或改写。",
+  "玩家留空的字段由你决定：只能填补空缺，不能推翻玩家已写的内容，而且决定之后整篇保持一致。",
   "不要写未成年性内容、不要写现实政治、不要写真实伤害。",
   "输出前自检：每个场景的 id 与它的键一致；所有选项 id 不重复；所有 next 都指向存在的场景键。",
 ].join("\n");
@@ -74,20 +55,23 @@ const SYSTEM_PROMPT = [
 /** 把 bible 序列化成中文清单，而不是直接丢原始 JSON。 */
 export function describeBible(bible: WorldBible): string {
   const lines: string[] = [
-    `一句话设定：${bible.oneline}（已指定）`,
-    `第一个场景：${bible.firstScene}（已指定）`,
+    textLine("一句话设定", bible.oneline),
+    textLine("第一个场景", bible.firstScene),
     "",
     "世界：",
     textLine("名字", bible.world.name),
     choiceLine("基调", bible.world.tone, TONE_LABELS),
     choiceLine("世界恶劣度", bible.world.harshness, HARSHNESS_LABELS),
-    ...listLines("规则", bible.world.rules),
+    ...listLines(
+      "规则",
+      bible.world.rules.items.filter((rule) => rule.trim() !== ""),
+    ),
     "",
     "人物：",
   ];
 
   bible.characters.forEach((character, index) => {
-    lines.push(`${index + 1}. 名字：${character.name}（已指定）`);
+    lines.push(`${index + 1}. 名字：${character.name}`);
     lines.push(`   ${textLine("谁、多大、干什么", character.identity)}`);
     lines.push(`   ${textLine("想要什么", character.wants)}`);
     lines.push(`   ${textLine("害怕什么", character.fears)}`);
@@ -97,8 +81,8 @@ export function describeBible(bible: WorldBible): string {
   });
 
   lines.push("", "关系：");
-  if (bible.relationships.status !== "set" || bible.relationships.items.length === 0) {
-    lines.push(`（${STATUS_TEXT[bible.relationships.status]}）`);
+  if (bible.relationships.items.length === 0) {
+    lines.push(EMPTY_FIELD);
   } else {
     for (const relationship of bible.relationships.items) {
       const from =

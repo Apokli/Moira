@@ -53,8 +53,8 @@ export function buildMockStory(bible: WorldBible): Story {
 
   const primary = names[0] ?? "主角";
   const others = names.slice(1);
-  const worldName = bible.world.name.value.trim();
-  const wants = bible.characters[0]?.wants.value.trim() ?? "";
+  const worldName = bible.world.name.trim();
+  const wants = bible.characters[0]?.wants.trim() ?? "";
 
   const openingText = [
     ...splitParagraphs(bible.firstScene),

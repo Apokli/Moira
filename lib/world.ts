@@ -1,23 +1,3 @@
-export type FieldStatus = "unset" | "delegate" | "set";
-
-/** 可选文本字段：空值 + 未定 与 空值 + 交给你 是两件不同的事。 */
-export interface OptionalText {
-  value: string;
-  status: FieldStatus;
-}
-
-/** 可选枚举字段，value 为空表示留空。 */
-export interface OptionalChoice<T extends string> {
-  value: T | "";
-  status: FieldStatus;
-}
-
-/** 可选列表字段（规则、关系）。 */
-export interface OptionalList<T> {
-  items: T[];
-  status: FieldStatus;
-}
-
 export type Tone = "cold" | "warm" | "danger" | "absurd" | "restrained";
 
 export type Harshness = "fair-villains" | "relationships" | "real-cost";
@@ -29,21 +9,22 @@ export type RelationshipKind =
   | "old-acquaintance";
 
 export interface WorldMeta {
-  name: OptionalText;
-  tone: OptionalChoice<Tone>;
-  harshness: OptionalChoice<Harshness>;
-  rules: OptionalList<string>;
+  /** 空字符串表示留空，由模型决定。 */
+  name: string;
+  tone: Tone | "";
+  harshness: Harshness | "";
+  rules: { items: string[] };
 }
 
 export interface Character {
   id: string;
   name: string;
-  identity: OptionalText;
-  wants: OptionalText;
-  fears: OptionalText;
-  knows: OptionalText;
-  savesEffort: OptionalText;
-  body: OptionalText;
+  identity: string;
+  wants: string;
+  fears: string;
+  knows: string;
+  savesEffort: string;
+  body: string;
 }
 
 export interface Relationship {
@@ -51,8 +32,8 @@ export interface Relationship {
   fromId: string;
   toId: string;
   kind: RelationshipKind;
-  tension: OptionalText;
-  debt: OptionalText;
+  tension: string;
+  debt: string;
 }
 
 export interface WorldBible {
@@ -65,7 +46,7 @@ export interface WorldBible {
   firstScene: string;
   world: WorldMeta;
   characters: Character[];
-  relationships: OptionalList<Relationship>;
+  relationships: { items: Relationship[] };
 }
 
 /** 向导的五个步骤：起点 → 世界 → 人物 → 关系 → 确认。 */
@@ -132,12 +113,6 @@ export const RELATIONSHIP_KIND_LABELS: Record<RelationshipKind, string> = {
   "old-acquaintance": "旧识",
 };
 
-export const STATUS_LABELS: Record<FieldStatus, string> = {
-  unset: "未定",
-  delegate: "交给你",
-  set: "已指定",
-};
-
 function fail(path: string, reason: string): never {
   throw new Error(`世界数据校验失败：${path} ${reason}`);
 }
@@ -173,11 +148,58 @@ function asString(
   return value;
 }
 
-function asFieldStatus(value: unknown, path: string): FieldStatus {
-  if (value !== "unset" && value !== "delegate" && value !== "set") {
-    fail(path, '必须是 "unset" / "delegate" / "set" 之一。');
+/**
+ * 旧版可选字段是 { value, status }；新版直接存字符串。
+ * 两种形状都接受，status 一律忽略，只取 value。
+ */
+function unwrapValue(raw: unknown): unknown {
+  if (
+    typeof raw === "object" &&
+    raw !== null &&
+    !Array.isArray(raw) &&
+    "value" in raw
+  ) {
+    return (raw as Record<string, unknown>).value;
   }
-  return value;
+  return raw;
+}
+
+function asText(raw: unknown, path: string, max: number): string {
+  return asString(unwrapValue(raw), path, { allowEmpty: true, max });
+}
+
+function asChoice<T extends string>(
+  raw: unknown,
+  path: string,
+  allowed: readonly T[],
+): T | "" {
+  const value = asString(unwrapValue(raw), path, { allowEmpty: true });
+  if (value === "") {
+    return "";
+  }
+  if (!allowed.includes(value as T)) {
+    fail(path, `必须是 ${allowed.join(" / ")} 之一。`);
+  }
+  return value as T;
+}
+
+function asItemList<T>(
+  raw: unknown,
+  path: string,
+  max: number,
+  parseItem: (item: unknown, itemPath: string) => T,
+): { items: T[] } {
+  const rawItems = Array.isArray(raw)
+    ? raw
+    : asArray(asRecord(raw, path).items, `${path}.items`);
+  if (rawItems.length > max) {
+    fail(`${path}.items`, `最多 ${max} 条。`);
+  }
+  return {
+    items: rawItems.map((item, index) =>
+      parseItem(item, `${path}.items[${index}]`),
+    ),
+  };
 }
 
 function asTimestamp(value: unknown, path: string): string {
@@ -188,75 +210,6 @@ function asTimestamp(value: unknown, path: string): string {
   return text;
 }
 
-/**
- * 三态与内容必须一致：status=set 表示有内容，其他状态表示空。
- * 这保证「空 + 未定」与「空 + 交给你」不会被读成同一件事。
- */
-function asOptionalText(
-  raw: unknown,
-  path: string,
-  max: number,
-): OptionalText {
-  const record = asRecord(raw, path);
-  const value = asString(record.value, `${path}.value`, {
-    allowEmpty: true,
-    max,
-  });
-  const status = asFieldStatus(record.status, `${path}.status`);
-
-  if (status === "set" && value.trim() === "") {
-    fail(path, "status 为 set 时 value 不能为空。");
-  }
-  if (status !== "set" && value !== "") {
-    fail(path, "status 不是 set 时 value 必须为空。");
-  }
-  return { value, status };
-}
-
-function asOptionalChoice<T extends string>(
-  raw: unknown,
-  path: string,
-  allowed: readonly T[],
-): OptionalChoice<T> {
-  const record = asRecord(raw, path);
-  const value = asString(record.value, `${path}.value`, { allowEmpty: true });
-  const status = asFieldStatus(record.status, `${path}.status`);
-
-  if (status === "set") {
-    if (value === "" || !allowed.includes(value as T)) {
-      fail(`${path}.value`, `status 为 set 时必须是 ${allowed.join(" / ")} 之一。`);
-    }
-  } else if (value !== "") {
-    fail(path, "status 不是 set 时 value 必须为空。");
-  }
-  return { value: value as T | "", status };
-}
-
-function asOptionalList<T>(
-  raw: unknown,
-  path: string,
-  max: number,
-  parseItem: (item: unknown, itemPath: string) => T,
-): OptionalList<T> {
-  const record = asRecord(raw, path);
-  const rawItems = asArray(record.items, `${path}.items`);
-  if (rawItems.length > max) {
-    fail(`${path}.items`, `最多 ${max} 条。`);
-  }
-  const items = rawItems.map((item, index) =>
-    parseItem(item, `${path}.items[${index}]`),
-  );
-  const status = asFieldStatus(record.status, `${path}.status`);
-
-  if (status === "set" && items.length === 0) {
-    fail(path, "status 为 set 时 items 不能为空。");
-  }
-  if (status !== "set" && items.length > 0) {
-    fail(path, "status 不是 set 时 items 必须为空。");
-  }
-  return { items, status };
-}
-
 function parseWorldMeta(
   raw: unknown,
   path: string,
@@ -264,18 +217,18 @@ function parseWorldMeta(
 ): WorldMeta {
   const record = asRecord(raw, path);
   return {
-    name: asOptionalText(record.name, `${path}.name`, WORLD_LIMITS.worldName),
-    tone: asOptionalChoice(
+    name: asText(record.name, `${path}.name`, WORLD_LIMITS.worldName),
+    tone: asChoice(
       record.tone,
       `${path}.tone`,
       TONES.map((tone) => tone.value),
     ),
-    harshness: asOptionalChoice(
+    harshness: asChoice(
       record.harshness,
       `${path}.harshness`,
       HARSHNESS_LEVELS.map((level) => level.value),
     ),
-    rules: asOptionalList(
+    rules: asItemList(
       record.rules,
       `${path}.rules`,
       WORLD_LIMITS.rules,
@@ -300,16 +253,16 @@ function parseCharacter(
       allowEmpty: options.allowIncomplete,
       max: WORLD_LIMITS.characterName,
     }),
-    identity: asOptionalText(record.identity, `${path}.identity`, WORLD_LIMITS.identity),
-    wants: asOptionalText(record.wants, `${path}.wants`, WORLD_LIMITS.wants),
-    fears: asOptionalText(record.fears, `${path}.fears`, WORLD_LIMITS.fears),
-    knows: asOptionalText(record.knows, `${path}.knows`, WORLD_LIMITS.knows),
-    savesEffort: asOptionalText(
+    identity: asText(record.identity, `${path}.identity`, WORLD_LIMITS.identity),
+    wants: asText(record.wants, `${path}.wants`, WORLD_LIMITS.wants),
+    fears: asText(record.fears, `${path}.fears`, WORLD_LIMITS.fears),
+    knows: asText(record.knows, `${path}.knows`, WORLD_LIMITS.knows),
+    savesEffort: asText(
       record.savesEffort,
       `${path}.savesEffort`,
       WORLD_LIMITS.savesEffort,
     ),
-    body: asOptionalText(record.body, `${path}.body`, WORLD_LIMITS.body),
+    body: asText(record.body, `${path}.body`, WORLD_LIMITS.body),
   };
 }
 
@@ -337,12 +290,8 @@ function parseRelationship(
     fromId,
     toId,
     kind: asRelationshipKind(record.kind, `${path}.kind`),
-    tension: asOptionalText(
-      record.tension,
-      `${path}.tension`,
-      WORLD_LIMITS.tension,
-    ),
-    debt: asOptionalText(record.debt, `${path}.debt`, WORLD_LIMITS.debt),
+    tension: asText(record.tension, `${path}.tension`, WORLD_LIMITS.tension),
+    debt: asText(record.debt, `${path}.debt`, WORLD_LIMITS.debt),
   };
 }
 
@@ -363,13 +312,15 @@ function asRelationshipKind(value: unknown, path: string): RelationshipKind {
  * 把任意 JSON 收窄为 WorldBible。逐项校验类型，并校验：
  * - version 必须是 1，id / createdAt / updatedAt 存在且时间可解析；
  * - 第 1 步的 oneline / firstScene 必填（草稿模式允许暂时为空）；
- * - world 的每个可选字段都带三态；tone / harshness 只接受枚举值；
+ * - 文本字段存字符串；tone / harshness 只接受枚举值或空字符串；
  * - characters 最多 6 个、id 唯一，字段上限生效；
- * - relationships 最多 4 条、id 唯一，两端都指向存在的人物且互不相同；
- * - 可选字段的 status 与内容一致：set 才有值，空值只能是 unset 或 delegate。
+ * - relationships 最多 4 条、id 唯一，两端都指向存在的人物且互不相同。
+ *
+ * 空字符串统一表示「留空，由模型决定」。旧草稿里的 { value, status }
+ * 仍然兼容：只取 value，忽略 status。
  *
  * `allowIncomplete` 只给草稿读取用：允许必填项与人物暂时为空，
- * 但类型、三态、唯一性、引用与上限仍然全部校验。成品读取必须使用默认的严格模式。
+ * 但类型、唯一性、引用与上限仍然全部校验。成品读取必须使用默认的严格模式。
  */
 export function parseWorldBible(
   raw: unknown,
@@ -415,7 +366,7 @@ export function parseWorldBible(
     return character;
   });
 
-  const relationships = asOptionalList(
+  const relationships = asItemList(
     root.relationships,
     "relationships",
     WORLD_LIMITS.relationships,

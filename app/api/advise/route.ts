@@ -58,10 +58,6 @@ export async function POST(request: Request) {
     );
   }
 
-  if (bible.oneline.trim() === "" && bible.firstScene.trim() === "") {
-    return json({ error: EMPTY_ORIGIN }, 400);
-  }
-
   const rawFocus = "focus" in body ? (body as { focus?: unknown }).focus : undefined;
   let focus = undefined;
   if (rawFocus !== undefined) {
@@ -73,6 +69,15 @@ export async function POST(request: Request) {
       return json({ error: "focus 必须是合法的字段地址。" }, 400);
     }
     focus = parsed;
+  }
+
+  // 有 focus 时允许起点为空：玩家可能想先让 AI 写第一句。
+  if (
+    rawFocus === undefined &&
+    bible.oneline.trim() === "" &&
+    bible.firstScene.trim() === ""
+  ) {
+    return json({ error: EMPTY_ORIGIN }, 400);
   }
 
   const duration = () => Date.now() - startedAt;
