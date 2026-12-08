@@ -28,6 +28,10 @@ Next.js · TypeScript · Tailwind · **DeepSeek** (`deepseek-chat`) · **Cloudfl
 
 Chosen for the smallest thing that can be online in six weeks, not for scale. The model key lives only in a Pages Function, with its own spend cap — never in the browser.
 
+## Story text
+
+The engine ships without story text. Put your own at `public/stories/moira-01.json` to play locally; without it the page shows an empty state.
+
 ---
 
 ## The six-week experiment
