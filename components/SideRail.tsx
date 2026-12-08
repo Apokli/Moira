@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+import { useCharacterLibrary } from "@/components/CharacterLibraryContext";
+
 const NAV_ITEMS = [
   { href: "/", label: "读", title: "读故事", description: "读故事" },
   { href: "/create", label: "创", title: "创建故事", description: "创建故事" },
@@ -16,11 +18,16 @@ function isActive(pathname: string | null, href: string): boolean {
 }
 
 /**
- * 全局侧栏：桌面端是 64px 竖条，移动端变成左上角的两个小按钮。
- * 只负责导航与当前项高亮，内容区留白在根布局里统一处理。
+ * 全局侧栏：桌面端是 64px 竖条，移动端变成左上角的一排小按钮。
+ * 导航之外还有一个人物库入口，点开左侧抽屉。
  */
 export default function SideRail() {
   const pathname = usePathname();
+  const { characters, openDrawer } = useCharacterLibrary();
+  const libraryCount = characters.length;
+  const libraryLabel =
+    libraryCount > 0 ? `人物库，已存 ${libraryCount} 个人物` : "人物库";
+  const badge = libraryCount > 99 ? "99+" : String(libraryCount);
 
   return (
     <>
@@ -48,6 +55,23 @@ export default function SideRail() {
               </Link>
             );
           })}
+          <button
+            type="button"
+            title="人物库"
+            aria-label={libraryLabel}
+            onClick={openDrawer}
+            className="relative flex min-h-[48px] items-center justify-center rounded-md border-l-2 border-transparent font-serif text-[0.95rem] text-muted transition-colors hover:bg-surface hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+          >
+            <span aria-hidden="true">人</span>
+            {libraryCount > 0 ? (
+              <span
+                aria-hidden="true"
+                className="absolute top-0.5 right-0.5 min-w-[1.1rem] rounded-full bg-accent px-1 text-center font-sans text-[0.65rem] leading-[1.1rem] text-canvas"
+              >
+                {badge}
+              </span>
+            ) : null}
+          </button>
         </nav>
       </aside>
 
@@ -74,6 +98,23 @@ export default function SideRail() {
             </Link>
           );
         })}
+        <button
+          type="button"
+          title="人物库"
+          aria-label={libraryLabel}
+          onClick={openDrawer}
+          className="relative flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-line bg-canvas px-3 font-serif text-[0.95rem] text-muted transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+        >
+          <span aria-hidden="true">人</span>
+          {libraryCount > 0 ? (
+            <span
+              aria-hidden="true"
+              className="absolute top-0.5 right-0.5 min-w-[1.1rem] rounded-full bg-accent px-1 text-center font-sans text-[0.65rem] leading-[1.1rem] text-canvas"
+            >
+              {badge}
+            </span>
+          ) : null}
+        </button>
       </nav>
     </>
   );
