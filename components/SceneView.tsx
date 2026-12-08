@@ -9,7 +9,7 @@ interface SceneViewProps {
 /** 渲染当前场景的段落与选项；空 choices 表示故事到此结束。 */
 export default function SceneView({ story, scene, onChoose }: SceneViewProps) {
   return (
-    <main className="flex min-h-dvh w-full justify-center px-5 py-14 sm:py-20">
+    <main className="flex min-h-dvh w-full justify-center px-5 py-10 sm:py-20">
       <article className="w-full max-w-[32em]">
         <header className="mb-10">
           <h1 className="font-serif text-[1.3rem] leading-snug font-semibold tracking-wide text-ink">
