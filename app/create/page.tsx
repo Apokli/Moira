@@ -2,7 +2,13 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 
 import AdviceButton, {
   type AdviceButtonProps,
@@ -12,6 +18,14 @@ import {
   formatAdviceTarget,
   type AdviceTarget,
 } from "@/lib/advice";
+import {
+  exportLibrary,
+  importLibrary,
+  listCharacters,
+  removeCharacter as removeLibraryCharacter,
+  saveCharacter,
+  type LibraryCharacter,
+} from "@/lib/character-library";
 import { saveGenerated } from "@/lib/generated-storage";
 import { parseStory, type Story } from "@/lib/story";
 import {
@@ -81,6 +95,19 @@ function optionalChoiceDisplay<T extends string>(
   labels: Record<T, string>,
 ): string {
   return value !== "" ? labels[value] : "未填";
+}
+
+/** 人物库列表里只露身份的第一行。 */
+function firstLine(value: string): string {
+  return value.trim().split(/\r?\n/)[0]?.trim() ?? "";
+}
+
+/** 可预期错误用自己的中文 message，其余用兜底句。 */
+function errorText(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message.trim() !== "") {
+    return error.message;
+  }
+  return fallback;
 }
 
 function createEmptyCharacter(): Character {
@@ -641,6 +668,27 @@ export default function CreatePage() {
   const [generateError, setGenerateError] = useState<string | null>(null);
   const [advicePending, setAdvicePending] = useState<string | null>(null);
   const [adviceErrors, setAdviceErrors] = useState<Record<string, string>>({});
+  const [library, setLibrary] = useState<LibraryCharacter[]>([]);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
+  const [libraryNotice, setLibraryNotice] = useState<
+    Record<string, string | null>
+  >({});
+  const [librarySaved, setLibrarySaved] = useState<Record<string, boolean>>({});
+  const [libraryFlashId, setLibraryFlashId] = useState<string | null>(null);
+  const [libraryDeleteId, setLibraryDeleteId] = useState<string | null>(null);
+  const [libraryPanel, setLibraryPanel] = useState<"export" | "import" | null>(
+    null,
+  );
+  const [libraryExportText, setLibraryExportText] = useState("");
+  const [libraryImportText, setLibraryImportText] = useState("");
+  const [libraryImportResult, setLibraryImportResult] = useState<{
+    added: number;
+    skipped: number;
+  } | null>(null);
+  const [libraryImportError, setLibraryImportError] = useState<string | null>(
+    null,
+  );
+  const libraryExportRef = useRef<HTMLTextAreaElement | null>(null);
 
   // 挂载后再读存储，避免服务端渲染与客户端生成的 id 不一致。
   useEffect(() => {
@@ -667,6 +715,38 @@ export default function CreatePage() {
     }
     saveDraft(bible, step);
   }, [bible, step]);
+
+  // 人物库同样只在挂载后读取；存储不可用时只留一行中文提示。
+  useEffect(() => {
+    try {
+      setLibrary(listCharacters());
+    } catch (error) {
+      setLibrary([]);
+      setLibraryError(errorText(error, "人物库读取失败。"));
+    }
+  }, []);
+
+  // 导出面板打开时重新生成快照，并把文本全选，方便直接复制。
+  useEffect(() => {
+    if (libraryPanel !== "export") {
+      return;
+    }
+    try {
+      setLibraryExportText(exportLibrary());
+      setLibraryError(null);
+    } catch (error) {
+      setLibraryExportText("");
+      setLibraryError(errorText(error, "导出人物库失败。"));
+    }
+  }, [libraryPanel, library]);
+
+  useEffect(() => {
+    if (libraryPanel !== "export" || !libraryExportRef.current) {
+      return;
+    }
+    libraryExportRef.current.focus();
+    libraryExportRef.current.select();
+  }, [libraryPanel, libraryExportText]);
 
   function markDirty() {
     setSaved(false);
@@ -862,6 +942,134 @@ export default function CreatePage() {
       return next;
     });
     markDirty();
+  }
+
+  function refreshLibrary() {
+    try {
+      setLibrary(listCharacters());
+      setLibraryError(null);
+    } catch (error) {
+      setLibrary([]);
+      setLibraryError(errorText(error, "人物库读取失败。"));
+    }
+  }
+
+  function saveToLibrary(character: Character) {
+    if (character.name.trim() === "") {
+      setLibraryNotice((previous) => ({
+        ...previous,
+        [character.id]: "先给这个人物起个名字",
+      }));
+      return;
+    }
+
+    try {
+      saveCharacter({
+        id: character.id,
+        name: character.name,
+        identity: character.identity,
+        wants: character.wants,
+        fears: character.fears,
+        knows: character.knows,
+        savesEffort: character.savesEffort,
+        body: character.body,
+      });
+      refreshLibrary();
+      setLibraryNotice((previous) => ({ ...previous, [character.id]: null }));
+      setLibrarySaved((previous) => ({ ...previous, [character.id]: true }));
+      window.setTimeout(() => {
+        setLibrarySaved((previous) => ({
+          ...previous,
+          [character.id]: false,
+        }));
+      }, 1200);
+    } catch (error) {
+      setLibraryNotice((previous) => ({
+        ...previous,
+        [character.id]: errorText(error, "存进人物库失败。"),
+      }));
+    }
+  }
+
+  function applyLibraryCharacter(entry: LibraryCharacter) {
+    if (!bible) {
+      return;
+    }
+    const target =
+      bible.characters.find((character) => !collapsed.has(character.id)) ??
+      bible.characters[0];
+    if (!target) {
+      return;
+    }
+
+    setBible((previous) =>
+      previous
+        ? {
+            ...previous,
+            characters: previous.characters.map((character) =>
+              character.id === target.id
+                ? {
+                    ...character,
+                    name: entry.name,
+                    identity: entry.identity,
+                    wants: entry.wants,
+                    fears: entry.fears,
+                    knows: entry.knows,
+                    savesEffort: entry.savesEffort,
+                    body: entry.body,
+                  }
+                : character,
+            ),
+          }
+        : previous,
+    );
+    markDirty();
+    setLibraryDeleteId(null);
+    setErrors((previous) =>
+      Object.fromEntries(
+        Object.entries(previous).filter(
+          ([key]) => !key.startsWith(`characters.${target.id}.`),
+        ),
+      ),
+    );
+    setLibraryFlashId(target.id);
+    window.setTimeout(() => {
+      setLibraryFlashId((current) => (current === target.id ? null : current));
+    }, 1200);
+  }
+
+  function deleteLibraryCharacter(id: string) {
+    if (libraryDeleteId !== id) {
+      setLibraryDeleteId(id);
+      return;
+    }
+    try {
+      removeLibraryCharacter(id);
+      setLibraryDeleteId(null);
+      refreshLibrary();
+      setLibraryError(null);
+    } catch (error) {
+      setLibraryError(errorText(error, "删除人物失败。"));
+    }
+  }
+
+  function toggleLibraryPanel(panel: "export" | "import") {
+    setLibraryPanel((current) => (current === panel ? null : panel));
+    setLibraryDeleteId(null);
+    setLibraryImportResult(null);
+    setLibraryImportError(null);
+  }
+
+  function handleLibraryImport() {
+    try {
+      const result = importLibrary(libraryImportText);
+      setLibraryImportResult(result);
+      setLibraryImportError(null);
+      refreshLibrary();
+    } catch (error) {
+      setLibraryImportResult(null);
+      setLibraryImportError(errorText(error, "导入人物库失败。"));
+    }
   }
 
   function updateRelationship(
@@ -1614,15 +1822,19 @@ export default function CreatePage() {
             return (
               <article
                 key={character.id}
-                className="rounded-md border border-line bg-surface/50"
+                className={`rounded-md border bg-surface/50 ${
+                  libraryFlashId === character.id
+                    ? "border-accent/60 ring-2 ring-accent/60"
+                    : "border-line"
+                }`}
               >
-                <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1">
                   <button
                     type="button"
                     onClick={() => toggleCharacter(character.id)}
                     aria-expanded={!isCollapsed}
                     aria-controls={`character-body-${character.id}`}
-                    className="flex min-h-[48px] flex-1 items-center justify-between gap-3 rounded-md px-4 py-2 text-left transition-colors hover:bg-surface focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+                    className="flex min-h-[48px] min-w-0 flex-1 items-center justify-between gap-3 rounded-md px-4 py-2 text-left transition-colors hover:bg-surface focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
                   >
                     <span className="text-sm text-muted">
                       {characterSlotLabel(index)}
@@ -1632,6 +1844,20 @@ export default function CreatePage() {
                       {isCollapsed ? "展开" : "收起"}
                     </span>
                   </button>
+                  <div className="flex items-center gap-1">
+                    {librarySaved[character.id] ? (
+                      <span role="status" className="text-xs text-accent">
+                        已存入
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => saveToLibrary(character)}
+                      className="flex min-h-[44px] items-center justify-center rounded-md border border-line px-3 text-xs text-muted transition-colors hover:border-accent/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+                    >
+                      存进人物库
+                    </button>
+                  </div>
                   <button
                     type="button"
                     disabled={characters.length <= 1}
@@ -1661,6 +1887,15 @@ export default function CreatePage() {
                   </button>
                 </div>
 
+                {libraryNotice[character.id] ? (
+                  <p
+                    role="alert"
+                    className="border-t border-line px-4 py-2 text-sm text-red-300"
+                  >
+                    {libraryNotice[character.id]}
+                  </p>
+                ) : null}
+
                 {!isCollapsed ? (
                   <div
                     id={`character-body-${character.id}`}
@@ -1677,6 +1912,11 @@ export default function CreatePage() {
                       onChange={(value) => {
                         updateCharacterName(character.id, value);
                         clearError(`characters.${character.id}.name`);
+                        setLibraryNotice((previous) =>
+                          previous[character.id]
+                            ? { ...previous, [character.id]: null }
+                            : previous,
+                        );
                       }}
                     />
 
@@ -1851,6 +2091,147 @@ export default function CreatePage() {
             {errors["characters"]}
           </p>
         ) : null}
+
+        <section
+          aria-labelledby="character-library-heading"
+          className="rounded-md border border-line bg-surface/50 p-4"
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <h3 id="character-library-heading" className="text-sm text-ink">
+              人物库（{library.length}）
+            </h3>
+            <span className="text-xs text-muted">只存在这台设备上</span>
+          </div>
+          <p className="mt-1 text-xs leading-relaxed text-muted">
+            取用会覆盖这张卡里已写的内容，人物库里的那份不受影响
+          </p>
+
+          {libraryError ? (
+            <p role="alert" className="mt-2 text-sm text-red-300">
+              {libraryError}
+            </p>
+          ) : null}
+
+          {library.length === 0 ? (
+            <p className="mt-3 text-sm text-muted">
+              还没有存过人物。写一个，点「存进人物库」。
+            </p>
+          ) : (
+            <ul className="mt-3 divide-y divide-line rounded-md border border-line">
+              {library.map((entry) => (
+                <li
+                  key={entry.id}
+                  className="flex items-center gap-2 px-3 py-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm text-ink">{entry.name}</p>
+                    <p className="truncate text-xs text-muted">
+                      {firstLine(entry.identity) || "（还没写身份）"}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => applyLibraryCharacter(entry)}
+                    className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-md border border-line px-3 text-sm text-muted transition-colors hover:border-accent/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+                  >
+                    取用
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteLibraryCharacter(entry.id)}
+                    className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-md border border-line px-3 text-sm text-muted transition-colors hover:border-accent/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+                  >
+                    {libraryDeleteId === entry.id ? "确认删除" : "删除"}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button
+              type="button"
+              aria-expanded={libraryPanel === "export"}
+              onClick={() => toggleLibraryPanel("export")}
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-line px-4 text-sm text-muted transition-colors hover:border-accent/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+            >
+              导出
+            </button>
+            <button
+              type="button"
+              aria-expanded={libraryPanel === "import"}
+              onClick={() => toggleLibraryPanel("import")}
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-line px-4 text-sm text-muted transition-colors hover:border-accent/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+            >
+              导入
+            </button>
+          </div>
+
+          {libraryPanel === "export" ? (
+            <div className="mt-3 space-y-2">
+              <label
+                htmlFor="field-character-library-export"
+                className="block text-sm text-ink"
+              >
+                导出
+              </label>
+              <textarea
+                id="field-character-library-export"
+                ref={libraryExportRef}
+                readOnly
+                spellCheck={false}
+                value={libraryExportText}
+                rows={6}
+                className="w-full resize-y rounded-md border border-line bg-canvas px-3 py-2 font-mono text-xs leading-relaxed text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+              />
+              <p className="text-xs leading-relaxed text-muted">
+                复制这段文字就是备份
+              </p>
+            </div>
+          ) : null}
+
+          {libraryPanel === "import" ? (
+            <div className="mt-3 space-y-2">
+              <label
+                htmlFor="field-character-library-import"
+                className="block text-sm text-ink"
+              >
+                导入
+              </label>
+              <textarea
+                id="field-character-library-import"
+                onChange={(event) => {
+                  setLibraryImportText(event.target.value);
+                  setLibraryImportResult(null);
+                  setLibraryImportError(null);
+                }}
+                spellCheck={false}
+                value={libraryImportText}
+                rows={6}
+                placeholder="粘贴导出的人物库文字"
+                className="w-full resize-y rounded-md border border-line bg-canvas px-3 py-2 font-mono text-xs leading-relaxed text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleLibraryImport}
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-accent/70 bg-accent/10 px-4 text-sm text-accent transition-colors hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none"
+              >
+                导入
+              </button>
+              {libraryImportResult ? (
+                <p role="status" className="text-sm text-accent">
+                  已加入 {libraryImportResult.added} 条，跳过{" "}
+                  {libraryImportResult.skipped} 条
+                </p>
+              ) : null}
+              {libraryImportError ? (
+                <p role="alert" className="text-sm text-red-300">
+                  {libraryImportError}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+        </section>
       </section>
     );
   }
