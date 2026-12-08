@@ -1,5 +1,7 @@
+import type { AdviceTarget } from "@/lib/advice";
+import { buildAdviceMessages } from "@/lib/llm/advice-prompt";
 import { LlmError } from "@/lib/llm/errors";
-import { buildMessages } from "@/lib/llm/prompt";
+import { buildMessages, type ChatMessage } from "@/lib/llm/prompt";
 import type { WorldBible } from "@/lib/world";
 
 const DEFAULT_BASE_URL = "https://api.deepseek.com/v1";
@@ -60,12 +62,13 @@ function stripCodeFence(content: string): string {
 }
 
 /**
- * 调用 OpenAI 兼容端点并把 content 解析成 JSON 交给调用方校验。
+ * 调一次 OpenAI 兼容端点并把 content 解析成 JSON 交给调用方校验。
  * 所有错误都换成固定中文句子；上游响应原文、思考内容不进日志与错误信息。
  */
-export async function fetchCompatStory(
-  bible: WorldBible,
-  extraUserMessages: readonly string[] = [],
+async function requestJson(
+  baseMessages: ChatMessage[],
+  extraUserMessages: readonly string[],
+  maxTokens: number,
 ): Promise<unknown> {
   const apiKey = process.env.MOIRA_LLM_API_KEY?.trim() ?? "";
   if (apiKey === "") {
@@ -81,13 +84,13 @@ export async function fetchCompatStory(
   const requestBody: Record<string, unknown> = {
     model,
     messages: [
-      ...buildMessages(bible),
+      ...baseMessages,
       ...extraUserMessages.map((content) => ({
         role: "user" as const,
         content,
       })),
     ],
-    max_tokens: 3000,
+    max_tokens: maxTokens,
     response_format: { type: "json_object" },
     thinking: { type: thinking },
   };
@@ -147,4 +150,29 @@ export async function fetchCompatStory(
   } catch {
     throw new LlmError("模型返回的不是合法 JSON", 502, "invalid-json");
   }
+}
+
+/** 生成第一幕：沿用原来的提示词与 3000 token 上限。 */
+export async function fetchCompatStory(
+  bible: WorldBible,
+  extraUserMessages: readonly string[] = [],
+): Promise<unknown> {
+  return requestJson(
+    buildMessages(bible),
+    extraUserMessages,
+    3000,
+  );
+}
+
+/** 世界顾问：同一套端点与 key，输出更短，token 上限更小。 */
+export async function fetchCompatAdvice(
+  bible: WorldBible,
+  focus: AdviceTarget | undefined,
+  extraUserMessages: readonly string[] = [],
+): Promise<unknown> {
+  return requestJson(
+    buildAdviceMessages(bible, focus),
+    extraUserMessages,
+    1500,
+  );
 }

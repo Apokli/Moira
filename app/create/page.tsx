@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
+import WorldAdvisor from "@/components/WorldAdvisor";
+import type { AdviceTarget } from "@/lib/advice";
 import { saveGenerated } from "@/lib/generated-storage";
 import { parseStory, type Story } from "@/lib/story";
 import {
@@ -1105,6 +1107,67 @@ export default function CreatePage() {
         : previous,
     );
     markDirty();
+  }
+
+  /**
+   * 顾问建议只在这里写入：按 target 落到具体字段，并把状态置为「已指定」。
+   * 目标人物/关系/规则已不存在时静默忽略，不报错、不崩。
+   */
+  function applyAdvice(target: AdviceTarget, proposal: string) {
+    if (!bible) {
+      return;
+    }
+
+    switch (target.kind) {
+      case "oneline":
+        updateOneline(proposal);
+        clearError("oneline");
+        return;
+      case "firstScene":
+        updateFirstScene(proposal);
+        clearError("firstScene");
+        return;
+      case "worldName":
+        updateWorldName(proposal);
+        clearError("world.name");
+        return;
+      case "worldRule": {
+        if (target.index < 0 || target.index >= bible.world.rules.items.length) {
+          return;
+        }
+        updateRules(
+          bible.world.rules.items.map((rule, index) =>
+            index === target.index ? proposal : rule,
+          ),
+        );
+        clearError(`world.rules.${target.index}`);
+        return;
+      }
+      case "character": {
+        if (
+          !bible.characters.some(
+            (character) => character.id === target.characterId,
+          )
+        ) {
+          return;
+        }
+        updateCharacterText(target.characterId, target.field, proposal);
+        clearError(`characters.${target.characterId}.${target.field}`);
+        return;
+      }
+      case "relationship": {
+        if (
+          !bible.relationships.items.some(
+            (relationship) => relationship.id === target.relationshipId,
+          )
+        ) {
+          return;
+        }
+        updateRelationshipText(target.relationshipId, target.field, proposal);
+        clearError(`relationships.${target.relationshipId}.${target.field}`);
+        return;
+      }
+    }
   }
 
   function toggleCharacter(id: string) {
@@ -2437,6 +2500,8 @@ export default function CreatePage() {
         </header>
 
         <Progress step={step} />
+
+        <WorldAdvisor bible={bible} onApply={applyAdvice} />
 
         {step === 1 ? renderOriginStep() : null}
         {step === 2 ? renderWorldStep() : null}

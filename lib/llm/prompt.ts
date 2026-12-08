@@ -72,10 +72,8 @@ const SYSTEM_PROMPT = [
 ].join("\n");
 
 /** 把 bible 序列化成中文清单，而不是直接丢原始 JSON。 */
-export function buildMessages(bible: WorldBible): ChatMessage[] {
+export function describeBible(bible: WorldBible): string {
   const lines: string[] = [
-    "请根据下面这份设定写第一幕。",
-    "",
     `一句话设定：${bible.oneline}（已指定）`,
     `第一个场景：${bible.firstScene}（已指定）`,
     "",
@@ -117,8 +115,18 @@ export function buildMessages(bible: WorldBible): ChatMessage[] {
     }
   }
 
+  return lines.join("\n");
+}
+
+/** 生成第一幕的请求消息；设定清单由 describeBible 共用。 */
+export function buildMessages(bible: WorldBible): ChatMessage[] {
   return [
     { role: "system", content: SYSTEM_PROMPT },
-    { role: "user", content: lines.join("\n") },
+    {
+      role: "user",
+      content: ["请根据下面这份设定写第一幕。", "", describeBible(bible)].join(
+        "\n",
+      ),
+    },
   ];
 }

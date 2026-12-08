@@ -1,0 +1,80 @@
+import { LlmError } from "@/lib/llm/errors";
+
+/** 两个生成入口共用：坏 JSON / 空正文 / 校验失败都重试，但总共只试三次。 */
+export const MAX_ATTEMPTS = 3;
+const VALIDATION_RETRY_PREFIX = "上一次的输出不符合结构，请按同样的设定重写：";
+const INVALID_JSON_RETRY =
+  "上一次的输出不是合法的 JSON（可能是括号或引号不匹配），请重新输出一个完整的 JSON 对象，不要加代码块。";
+const EMPTY_BODY_RETRY = "上一次的回复没有正文，请直接输出 JSON 对象。";
+
+export function isValidationError(error: unknown): error is Error {
+  return (
+    error instanceof Error && error.message.startsWith("故事数据校验失败")
+  );
+}
+
+/**
+ * 返回重试时要追加的 user 消息；null 表示重试没有意义。
+ * 消息里只有固定句子或校验器的路径/键名/类型，永远不带正文。
+ */
+function retryMessageFor(error: unknown): string | null {
+  if (error instanceof LlmError) {
+    if (error.kind === "invalid-json") {
+      return INVALID_JSON_RETRY;
+    }
+    if (error.kind === "empty-body") {
+      return EMPTY_BODY_RETRY;
+    }
+    return null;
+  }
+
+  if (isValidationError(error)) {
+    return `${VALIDATION_RETRY_PREFIX}${error.message}`;
+  }
+
+  return null;
+}
+
+/** 把尝试次数挂在最终抛出的错误上，文案与类型保持原样。 */
+function annotateAttempts(error: unknown, attempts: number): Error {
+  if (!(error instanceof Error)) {
+    return new Error("生成时遇到未知错误。");
+  }
+  Object.defineProperty(error, "attempts", {
+    value: attempts,
+    configurable: true,
+  });
+  return error;
+}
+
+export interface RetryResult<T> {
+  value: T;
+  attempts: number;
+}
+
+/**
+ * 调一次 request 并校验；坏 JSON、空正文、校验失败会追加固定提示后重试。
+ * HTTP/网络/超时不重试；最后一次失败时把 attempts 挂到错误上再抛出。
+ */
+export async function withRetries<T>(
+  request: (extraUserMessages: readonly string[]) => Promise<T>,
+): Promise<RetryResult<T>> {
+  const extraUserMessages: string[] = [];
+
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const value = await request(extraUserMessages);
+      return { value, attempts: attempt };
+    } catch (error) {
+      const retryMessage = retryMessageFor(error);
+
+      if (retryMessage === null || attempt === MAX_ATTEMPTS) {
+        throw annotateAttempts(error, attempt);
+      }
+
+      extraUserMessages.push(retryMessage);
+    }
+  }
+
+  throw new Error("生成时遇到未知错误。");
+}
