@@ -28,6 +28,111 @@ interface ParsedTurn {
   ending: string | null;
 }
 
+const HAN_RUN = /[\u3400-\u4dbf\u4e00-\u9fff]+/g;
+const QUOTED_IN_OUTPUT = /「[^」]*」|“[^”]*”/g;
+const QUOTED_SPEECH =
+  /「([^」]*)」|『([^』]*)』|“([^”]*)”|‘([^’]*)’|"([^"]*)"/g;
+const SPEECH_AFTER_VERB = /[说问答喊回](?:道|了|着)?[：:，,]?([^。！？\n]+)/g;
+/** 转播玩家刚说的话的元话语；单独一句「这话我记住了」不算，那是正常回应。 */
+const META_ECHO = /重复了一遍|复述|把[这那](?:两|三|几)个字|这几个字|学说了一遍|重复说/;
+/**
+ * 「说了一遍」「念了一遍」本身太常见（「她低头说了一遍，声音很轻」并不是复读），
+ * 只在同句里带指代/引语时才当作元话语：前面有把/将/跟着/照着/学/原话/刚说，
+ * 或者后面紧跟「他/她/这句/那句/原话/刚才」。
+ */
+const SAY_ONCE = /说了一遍|念了一遍/g;
+const SAY_ONCE_BEFORE = /把|将|跟着|照着|学|原话|刚说|刚才|他刚|她刚|重复/;
+const SAY_ONCE_AFTER = /^[^。！？\n]{0,6}(他|她|这句|那句|原话|刚才)/;
+const MIN_QUOTE_ECHO = 5;
+
+/** 正文里有没有复读玩家台词的转播句。 */
+function hasMetaEcho(output: string): boolean {
+  if (META_ECHO.test(output)) {
+    return true;
+  }
+  for (const match of output.matchAll(SAY_ONCE)) {
+    const index = match.index ?? 0;
+    const before = output
+      .slice(Math.max(0, index - 20), index)
+      .split(/[。！？\n]/)
+      .at(-1) ?? "";
+    if (SAY_ONCE_BEFORE.test(before)) {
+      return true;
+    }
+    const after = output.slice(index + match[0].length, index + match[0].length + 8);
+    if (SAY_ONCE_AFTER.test(after)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const ECHO_RETRY_MESSAGE =
+  "上一版让人物复述了玩家刚说的话，重写这一场：人物直接回应，不要引用或点评他这句话。";
+
+/** 玩家这一回合说出口的话：优先取引号内容，没有引号就取「说/问/喊/答/回」后面的部分。 */
+function playerSpeech(input: string): string {
+  const quoted = [...input.matchAll(QUOTED_SPEECH)]
+    .map((match) => match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5] ?? "")
+    .join("\n");
+  if (quoted.trim() !== "") {
+    return quoted;
+  }
+  return [...input.matchAll(SPEECH_AFTER_VERB)]
+    .map((match) => match[1] ?? "")
+    .join("\n")
+    .trim();
+}
+
+/**
+ * 找人物复读玩家台词的痕迹。
+ * meta：正文出现「她把这两个字重复了一遍」这类转播句。
+ * quote：模型引号里照念了玩家说过的 ≥5 字片段（设定里的人名地名不算）。
+ */
+function findEchoKind(
+  input: string,
+  paragraphs: string[],
+  bible: WorldBible,
+): "meta" | "quote" | null {
+  const output = paragraphs.join("\n");
+  if (hasMetaEcho(output)) {
+    return "meta";
+  }
+
+  let speech = playerSpeech(input);
+  if (speech === "") {
+    return null;
+  }
+
+  const names = [bible.world.name, ...bible.characters.map((item) => item.name)]
+    .map((name) => name.trim())
+    .filter((name) => name !== "")
+    .sort((a, b) => b.length - a.length);
+  for (const name of names) {
+    speech = speech.split(name).join("\n");
+  }
+
+  const spans: string[] = [];
+  for (const match of speech.matchAll(HAN_RUN)) {
+    const run = match[0];
+    for (let start = 0; start <= run.length - MIN_QUOTE_ECHO; start += 1) {
+      spans.push(run.slice(start, start + MIN_QUOTE_ECHO));
+    }
+  }
+  if (spans.length === 0) {
+    return null;
+  }
+
+  for (const quoted of output.matchAll(QUOTED_IN_OUTPUT)) {
+    const inner = quoted[0].slice(1, -1);
+    if (spans.some((span) => inner.includes(span))) {
+      return "quote";
+    }
+  }
+
+  return null;
+}
+
 async function requestTurn(
   input: TurnInput,
   extraUserMessages: readonly string[],
@@ -61,9 +166,29 @@ export async function generateTurn(input: TurnInput): Promise<TurnResult> {
     };
   }
 
-  const { value, attempts } = await withRetries((extraUserMessages) =>
+  const first = await withRetries((extraUserMessages) =>
     requestTurn(input, extraUserMessages),
   );
+  const kind = findEchoKind(input.input, first.value.paragraphs, input.bible);
 
-  return { ...value, provider, attempts };
+  if (kind === null) {
+    return { ...first.value, provider, attempts: first.attempts };
+  }
+
+  console.info(`[api/turn] echo-retry kind=${kind}`);
+
+  try {
+    const second = await withRetries((extraUserMessages) =>
+      requestTurn(input, [ECHO_RETRY_MESSAGE, ...extraUserMessages]),
+    );
+    // 第二次仍命中就用第二次的结果，不再拦。
+    return {
+      ...second.value,
+      provider,
+      attempts: first.attempts + second.attempts,
+    };
+  } catch {
+    // 重写失败时退回第一版，别让一次复读检查把整回合打死。
+    return { ...first.value, provider, attempts: first.attempts };
+  }
 }
