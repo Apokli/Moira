@@ -182,8 +182,7 @@ export default function SessionPlayer({
               ) : null}
               {scene.action ? (
                 <p className="mb-4 border-l-2 border-line pl-3 text-[0.95rem] leading-relaxed text-muted">
-                  <span>你</span>
-                  <span aria-hidden="true"> · </span>
+                  <span className="sr-only">你的行动：</span>
                   {scene.action}
                 </p>
               ) : null}

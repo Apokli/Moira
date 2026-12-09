@@ -60,8 +60,8 @@ export const SESSION_LIMITS = {
   entryChars: 80,
   facts: 120,
   open: 16,
-  knows: 8,
-  owes: 8,
+  knows: 16,
+  owes: 12,
   rules: 24,
   inputChars: 200,
   cast: 8,
@@ -729,7 +729,7 @@ export function mergeLedger(
 
 /**
  * 给请求用的最近几场；返回「场景 → 段落数组」。
- * 有 action 的场景把「你：动作」放在第一行，让下一回合仍看得到玩家做过什么。
+ * 有 action 的场景把「【玩家这一回合的动作】…」放在第一行，让下一回合仍看得到玩家做过什么。
  * 总字符超过 SESSION_LIMITS.recentChars 时从最早的场景开始丢；
  * 只剩一场时保留末尾 SESSION_LIMITS.recentChars 字。
  */
@@ -738,7 +738,7 @@ export function lastScenes(session: GameSession, count = 3): string[][] {
   const picked = session.scenes.slice(-limit).map((scene) => {
     const action = scene.action?.trim() ?? "";
     return [
-      ...(action === "" ? [] : [`你：${action}`]),
+      ...(action === "" ? [] : [`【玩家这一回合的动作】${action}`]),
       ...scene.paragraphs,
     ];
   });
