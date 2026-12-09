@@ -20,7 +20,7 @@ export interface LedgerRule {
 
 /**
  * 只增不改的账本：事实、知道的事、欠的事、用过的规则都只追加；
- * open_done 只把已经收束的线头从 open 里移走，不写回历史。
+ * open_done 把已经收束的线头从 open 里移走，owes_done 把已了结的欠账从 owes 里移走。
  */
 export interface Ledger {
   place: string;
@@ -89,6 +89,7 @@ export interface LedgerUpdate {
   rules_used_add?: Array<{ rule: string; cost: string }>;
   open_add?: string[];
   open_done?: string[];
+  owes_done?: string[];
 }
 
 const SESSION_KEY = "moira.session.v1";
@@ -443,6 +444,15 @@ export function parseLedgerUpdate(
     update.open_done = openDone;
   }
 
+  const owesDone = readOptionalStringList(
+    record.owes_done,
+    "update.owes_done",
+    SESSION_LIMITS.owes,
+  );
+  if (owesDone !== undefined) {
+    update.owes_done = owesDone;
+  }
+
   if (record.rules_used_add !== undefined) {
     const items = asArray(record.rules_used_add, "update.rules_used_add");
     const rules: Array<{ rule: string; cost: string }> = [];
@@ -598,6 +608,48 @@ export function parseSession(raw: unknown): GameSession {
   return result;
 }
 
+/** 账本条目比较用：全半角归一、去空白与标点，避免同一件事因写法不同重复入库。 */
+function normalizeLedgerText(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(/[\s\u3000]+/g, "")
+    .replace(/\p{P}/gu, "");
+}
+
+/** 入库前统一裁剪、去空、按规范化文本去重。 */
+function appendLedgerItem(
+  target: string[],
+  item: unknown,
+  limit: number,
+): void {
+  if (typeof item !== "string" || target.length >= limit) {
+    return;
+  }
+  const text = item.trim().slice(0, SESSION_LIMITS.entryChars);
+  const key = normalizeLedgerText(text);
+  if (key === "" || target.some((existing) => normalizeLedgerText(existing) === key)) {
+    return;
+  }
+  target.push(text);
+}
+
+/** 按规范化文本移出一条；匹配不到就什么都不做。 */
+function removeLedgerItem(target: string[], item: unknown): void {
+  if (typeof item !== "string") {
+    return;
+  }
+  const key = normalizeLedgerText(item);
+  if (key === "") {
+    return;
+  }
+  const index = target.findIndex(
+    (existing) => normalizeLedgerText(existing) === key,
+  );
+  if (index >= 0) {
+    target.splice(index, 1);
+  }
+}
+
 /** 基于旧账本合并增量；这是「只增不改」唯一实现的地方。 */
 export function mergeLedger(
   ledger: Ledger,
@@ -609,31 +661,15 @@ export function mergeLedger(
 
   const facts = [...ledger.facts];
   for (const item of update.facts_add ?? []) {
-    if (facts.length >= SESSION_LIMITS.facts) {
-      break;
-    }
-    const text = item.trim().slice(0, SESSION_LIMITS.entryChars);
-    if (text !== "" && !facts.includes(text)) {
-      facts.push(text);
-    }
+    appendLedgerItem(facts, item, SESSION_LIMITS.facts);
   }
 
   const open = [...ledger.open];
   for (const item of update.open_add ?? []) {
-    if (open.length >= SESSION_LIMITS.open) {
-      break;
-    }
-    const text = item.trim().slice(0, SESSION_LIMITS.entryChars);
-    if (text !== "" && !open.includes(text)) {
-      open.push(text);
-    }
+    appendLedgerItem(open, item, SESSION_LIMITS.open);
   }
   for (const item of update.open_done ?? []) {
-    const text = item.trim().slice(0, SESSION_LIMITS.entryChars);
-    const index = open.indexOf(text);
-    if (index >= 0) {
-      open.splice(index, 1);
-    }
+    removeLedgerItem(open, item);
   }
 
   const rules = [...ledger.rules];
@@ -694,22 +730,15 @@ export function mergeLedger(
         .slice(0, SESSION_LIMITS.entryChars);
     }
     for (const item of change.knows_add ?? []) {
-      if (member.knows.length >= SESSION_LIMITS.knows) {
-        break;
-      }
-      const text = item.trim().slice(0, SESSION_LIMITS.entryChars);
-      if (text !== "" && !member.knows.includes(text)) {
-        member.knows.push(text);
-      }
+      appendLedgerItem(member.knows, item, SESSION_LIMITS.knows);
     }
     for (const item of change.owes_add ?? []) {
-      if (member.owes.length >= SESSION_LIMITS.owes) {
-        break;
-      }
-      const text = item.trim().slice(0, SESSION_LIMITS.entryChars);
-      if (text !== "" && !member.owes.includes(text)) {
-        member.owes.push(text);
-      }
+      appendLedgerItem(member.owes, item, SESSION_LIMITS.owes);
+    }
+  }
+  for (const item of update.owes_done ?? []) {
+    for (const member of cast) {
+      removeLedgerItem(member.owes, item);
     }
   }
 

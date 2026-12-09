@@ -167,7 +167,7 @@ export function buildMockTurn(
               wantsNow: trim(bible.characters[0]?.wants ?? "", 80),
               knows_add:
                 turn % 2 === 0
-                  ? [trim(`${otherName}看见了${primaryName}的举动`, 80)]
+                  ? [trim(`稽核组第 ${turn + 3} 天后来查账`, 80)]
                   : [],
               owes_add: [],
             },
