@@ -69,6 +69,8 @@ function hasMetaEcho(output: string): boolean {
 
 const ECHO_RETRY_MESSAGE =
   "上一版让人物复述了玩家刚说的话，重写这一场：人物直接回应，不要引用或点评他这句话。";
+const ECHO_RETRY_HARD_MESSAGE =
+  "上一版仍在让人物复述玩家说的话，这次删掉这类句子，直接写人物的回应。";
 
 /** 玩家这一回合说出口的话：优先取引号内容，没有引号就取「说/问/喊/答/回」后面的部分。 */
 function playerSpeech(input: string): string {
@@ -169,26 +171,43 @@ export async function generateTurn(input: TurnInput): Promise<TurnResult> {
   const first = await withRetries((extraUserMessages) =>
     requestTurn(input, extraUserMessages),
   );
-  const kind = findEchoKind(input.input, first.value.paragraphs, input.bible);
+  let best = first;
+  let totalAttempts = first.attempts;
+  let kind = findEchoKind(input.input, best.value.paragraphs, input.bible);
 
   if (kind === null) {
-    return { ...first.value, provider, attempts: first.attempts };
+    return { ...best.value, provider, attempts: totalAttempts };
   }
 
-  console.info(`[api/turn] echo-retry kind=${kind}`);
-
-  try {
-    const second = await withRetries((extraUserMessages) =>
-      requestTurn(input, [ECHO_RETRY_MESSAGE, ...extraUserMessages]),
+  // 元话语最多重写两次；引用类只重写一次。
+  const maxRewrites = kind === "meta" ? 2 : 1;
+  for (let rewrite = 1; rewrite <= maxRewrites; rewrite += 1) {
+    console.info(
+      kind === "meta"
+        ? `[api/turn] echo-retry kind=meta attempt=${rewrite}`
+        : "[api/turn] echo-retry kind=quote",
     );
-    // 第二次仍命中就用第二次的结果，不再拦。
-    return {
-      ...second.value,
-      provider,
-      attempts: first.attempts + second.attempts,
-    };
-  } catch {
-    // 重写失败时退回第一版，别让一次复读检查把整回合打死。
-    return { ...first.value, provider, attempts: first.attempts };
+    const instruction =
+      rewrite === 1 ? ECHO_RETRY_MESSAGE : ECHO_RETRY_HARD_MESSAGE;
+    try {
+      const next = await withRetries((extraUserMessages) =>
+        requestTurn(input, [instruction, ...extraUserMessages]),
+      );
+      best = next;
+      totalAttempts += next.attempts;
+    } catch {
+      // 重写失败时退回上一版，别让一次复读检查把整回合打死。
+      break;
+    }
+    kind = findEchoKind(input.input, best.value.paragraphs, input.bible);
+    if (kind === null) {
+      break;
+    }
+    if (kind !== "meta") {
+      // 第二版变成引用类：引用类不再追加第三次。
+      break;
+    }
   }
+
+  return { ...best.value, provider, attempts: totalAttempts };
 }
