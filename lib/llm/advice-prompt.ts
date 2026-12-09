@@ -61,8 +61,21 @@ function currentValue(target: AdviceTarget, bible: WorldBible): string {
 export function buildAdviceMessages(
   bible: WorldBible,
   focus?: AdviceTarget,
+  direction?: string,
 ): ChatMessage[] {
   const targets = listAdviceTargets(bible);
+  const wanted = direction?.trim() ?? "";
+  const directionLines =
+    wanted === ""
+      ? []
+      : [
+          "",
+          `作者想往这个方向写：${wanted}`,
+          "- 以作者给的方向为骨架，但不得推翻已经写好的设定（世界名、基调、人物已写的内容、关系）；方向与已有内容冲突时，在方向的范围内靠近，不改已写内容。",
+          "- 写得丰满、能直接用：人物要落到具体的欲望、恐惧、省力方式；世界要落到具体的规则、地点、冲突。",
+          "- 不要写成说明书口吻，不要列举 A/B/C 选项，不要复述作者的原话。",
+          "- 长度仍遵守这一格的上限。",
+        ];
 
   if (focus) {
     const field = resolveAdviceTarget(focus, bible);
@@ -74,6 +87,7 @@ export function buildAdviceMessages(
       `target：${formatAdviceTarget(focus)}`,
       `字段：${field?.label ?? formatAdviceTarget(focus)}`,
       `当前内容：${currentValue(focus, bible)}`,
+      ...directionLines,
       "",
       "请只针对这个字段给 1–2 条建议，不要提到其他字段。",
     ];
@@ -86,6 +100,7 @@ export function buildAdviceMessages(
   const lines = [
     "这是玩家现在的设定：",
     describeBible(bible),
+    ...directionLines,
     "",
     "可用 target（只能照抄下面每一行开头的字符串，不要增删字符）：",
     ...targets.map((target) => targetLine(target, bible)),

@@ -22,6 +22,7 @@ export interface AdviceResult {
 export async function generateAdvice(
   bible: WorldBible,
   focus?: AdviceTarget,
+  direction?: string,
 ): Promise<AdviceResult> {
   const provider: ProviderName = resolveProvider();
 
@@ -35,7 +36,12 @@ export async function generateAdvice(
 
   const { value: suggestions, attempts } = await withRetries(
     async (extraUserMessages) => {
-      const raw = await fetchCompatAdvice(bible, focus, extraUserMessages);
+      const raw = await fetchCompatAdvice(
+        bible,
+        focus,
+        direction,
+        extraUserMessages,
+      );
       return parseAdvice(raw, bible);
     },
   );

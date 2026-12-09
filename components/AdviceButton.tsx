@@ -1,5 +1,7 @@
 "use client";
 
+import type { MouseEvent } from "react";
+
 export interface AdviceButtonProps {
   /** 字段中文名，用于无障碍名与提示。 */
   label: string;
@@ -8,7 +10,7 @@ export interface AdviceButtonProps {
   /** 同一时间只允许一个请求，其它按钮一并禁用。 */
   disabled: boolean;
   error?: string;
-  onClick: () => void;
+  onClick: (event: MouseEvent<HTMLButtonElement>) => void;
 }
 
 /**

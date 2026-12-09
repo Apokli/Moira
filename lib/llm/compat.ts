@@ -177,10 +177,11 @@ export async function fetchCompatTurn(
 export async function fetchCompatAdvice(
   bible: WorldBible,
   focus: AdviceTarget | undefined,
+  direction: string | undefined,
   extraUserMessages: readonly string[] = [],
 ): Promise<unknown> {
   return requestJson(
-    buildAdviceMessages(bible, focus),
+    buildAdviceMessages(bible, focus, direction),
     extraUserMessages,
     1500,
   );

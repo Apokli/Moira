@@ -4,11 +4,14 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   useEffect,
+  useRef,
   useState,
   type FormEvent,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 
+import AdviceDialog from "@/components/AdviceDialog";
 import AdviceButton, {
   type AdviceButtonProps,
 } from "@/components/AdviceButton";
@@ -16,6 +19,7 @@ import { useCharacterLibrary } from "@/components/CharacterLibraryContext";
 import {
   adviceLimitFor,
   formatAdviceTarget,
+  resolveAdviceTarget,
   type AdviceTarget,
 } from "@/lib/advice";
 import {
@@ -709,6 +713,16 @@ function SummaryRow({ label, children }: { label: string; children: ReactNode })
   );
 }
 
+interface AdviceDialogState {
+  target: AdviceTarget;
+  /** 字段显示名，例如「俞天烨 · 想要什么」。 */
+  title: string;
+  hasExisting: boolean;
+  direction: string;
+  pending: boolean;
+  error: string | null;
+}
+
 export default function CreatePage() {
   const router = useRouter();
   const { refresh: refreshLibrary, registerApply } = useCharacterLibrary();
@@ -721,8 +735,12 @@ export default function CreatePage() {
   const [confirmClear, setConfirmClear] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
-  const [advicePending, setAdvicePending] = useState<string | null>(null);
-  const [adviceErrors, setAdviceErrors] = useState<Record<string, string>>({});
+  const [adviceDialog, setAdviceDialog] = useState<AdviceDialogState | null>(
+    null,
+  );
+  const adviceTriggerRef = useRef<HTMLElement | null>(null);
+  const adviceAbortRef = useRef<AbortController | null>(null);
+  const adviceRequestRef = useRef(0);
   const [libraryNotice, setLibraryNotice] = useState<
     Record<string, string | null>
   >({});
@@ -1237,27 +1255,72 @@ export default function CreatePage() {
     });
   }
 
-  async function requestAdvice(target: AdviceTarget) {
-    if (!bible || advicePending !== null) {
+  /** 点 AI 键先打开方向对话框，不直接请求。 */
+  function openAdviceDialog(target: AdviceTarget, trigger: HTMLElement | null) {
+    if (!bible) {
+      return;
+    }
+    const field = resolveAdviceTarget(target, bible);
+    if (!field) {
+      return;
+    }
+    adviceTriggerRef.current = trigger;
+    setAdviceDialog({
+      target,
+      title: field.label,
+      hasExisting: field.value.trim() !== "",
+      direction: "",
+      pending: false,
+      error: null,
+    });
+  }
+
+  /** 关闭对话框、中止请求，并把焦点还给刚才那个 AI 键。 */
+  function closeAdviceDialog() {
+    adviceRequestRef.current += 1;
+    adviceAbortRef.current?.abort();
+    adviceAbortRef.current = null;
+    setAdviceDialog(null);
+    const trigger = adviceTriggerRef.current;
+    adviceTriggerRef.current = null;
+    if (trigger) {
+      requestAnimationFrame(() => trigger.focus());
+    }
+  }
+
+  function changeAdviceDirection(value: string) {
+    setAdviceDialog((previous) =>
+      previous ? { ...previous, direction: value.slice(0, 200) } : previous,
+    );
+  }
+
+  async function submitAdviceDirection() {
+    if (!bible || adviceDialog === null || adviceDialog.pending) {
       return;
     }
 
+    const target = adviceDialog.target;
     const key = formatAdviceTarget(target);
-    setAdvicePending(key);
-    setAdviceErrors((previous) => {
-      if (!(key in previous)) {
-        return previous;
-      }
-      const next = { ...previous };
-      delete next[key];
-      return next;
-    });
+    const direction = adviceDialog.direction.trim().slice(0, 200);
+    const requestId = adviceRequestRef.current + 1;
+    adviceRequestRef.current = requestId;
+    const controller = new AbortController();
+    adviceAbortRef.current = controller;
+
+    setAdviceDialog((previous) =>
+      previous ? { ...previous, pending: true, error: null } : previous,
+    );
 
     try {
       const response = await fetch("/api/advise", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bible, focus: key }),
+        body: JSON.stringify({
+          bible,
+          focus: key,
+          ...(direction === "" ? {} : { direction }),
+        }),
+        signal: controller.signal,
       });
 
       let payload: unknown = null;
@@ -1265,6 +1328,10 @@ export default function CreatePage() {
         payload = await response.json();
       } catch {
         payload = null;
+      }
+
+      if (requestId !== adviceRequestRef.current) {
+        return;
       }
 
       if (!response.ok) {
@@ -1283,16 +1350,23 @@ export default function CreatePage() {
 
       writeAdvice(target, proposal);
       flashAdviceField(adviceFieldId(target));
+      closeAdviceDialog();
     } catch (error) {
-      setAdviceErrors((previous) => ({
-        ...previous,
-        [key]:
-          error instanceof Error && error.message.trim() !== ""
-            ? error.message
-            : "请求失败，请稍后再试。",
-      }));
-    } finally {
-      setAdvicePending(null);
+      if (requestId !== adviceRequestRef.current || controller.signal.aborted) {
+        return;
+      }
+      setAdviceDialog((previous) =>
+        previous
+          ? {
+              ...previous,
+              pending: false,
+              error:
+                error instanceof Error && error.message.trim() !== ""
+                  ? error.message
+                  : "请求失败，请稍后再试。",
+            }
+          : previous,
+      );
     }
   }
 
@@ -1300,29 +1374,27 @@ export default function CreatePage() {
     target: AdviceTarget,
     label: string,
   ): AdviceButtonProps {
-    const key = formatAdviceTarget(target);
     return {
       label,
-      busy: advicePending === key,
-      disabled: advicePending !== null,
-      error: adviceErrors[key],
-      onClick: () => {
-        void requestAdvice(target);
-      },
+      busy: false,
+      disabled: false,
+      onClick: (event) => openAdviceDialog(target, event.currentTarget),
     };
   }
 
-  /** 规则列表为空也能一键让 AI 写：先补一条空规则，再请求这一条。 */
-  function addRuleWithAdvice() {
-    if (!bible || advicePending !== null) {
+  /** 规则列表为空也能让 AI 写：对话框里填方向，成功后直接新增一条。 */
+  function addRuleWithAdvice(event: MouseEvent<HTMLButtonElement>) {
+    if (!bible) {
       return;
     }
     const rules = bible.world.rules.items;
     if (rules.length >= WORLD_LIMITS.rules) {
       return;
     }
-    updateRules([...rules, ""]);
-    void requestAdvice({ kind: "worldRule", index: rules.length });
+    openAdviceDialog(
+      { kind: "worldRule", index: rules.length },
+      event.currentTarget,
+    );
   }
 
   function toggleCharacter(id: string) {
@@ -1819,14 +1891,8 @@ export default function CreatePage() {
             {world.rules.items.length < WORLD_LIMITS.rules ? (
               <AdviceButton
                 label="世界 · 规则（新增）"
-                busy={
-                  advicePending ===
-                  formatAdviceTarget({
-                    kind: "worldRule",
-                    index: world.rules.items.length,
-                  })
-                }
-                disabled={advicePending !== null}
+                busy={false}
+                disabled={false}
                 onClick={addRuleWithAdvice}
               />
             ) : null}
@@ -2726,6 +2792,22 @@ export default function CreatePage() {
           </div>
         </div>
       </form>
+
+      {adviceDialog ? (
+        <AdviceDialog
+          title={adviceDialog.title}
+          hasExisting={adviceDialog.hasExisting}
+          direction={adviceDialog.direction}
+          pending={adviceDialog.pending}
+          error={adviceDialog.error}
+          onDirectionChange={changeAdviceDirection}
+          onGenerate={() => {
+            void submitAdviceDirection();
+          }}
+          onCancel={closeAdviceDialog}
+          onClose={closeAdviceDialog}
+        />
+      ) : null}
     </main>
   );
 }

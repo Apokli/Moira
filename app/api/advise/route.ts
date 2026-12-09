@@ -58,6 +58,13 @@ export async function POST(request: Request) {
     );
   }
 
+  const rawDirection =
+    "direction" in body ? (body as { direction?: unknown }).direction : undefined;
+  const direction =
+    typeof rawDirection === "string"
+      ? rawDirection.trim().slice(0, 200) || undefined
+      : undefined;
+
   const rawFocus = "focus" in body ? (body as { focus?: unknown }).focus : undefined;
   let focus = undefined;
   if (rawFocus !== undefined) {
@@ -83,7 +90,7 @@ export async function POST(request: Request) {
   const duration = () => Date.now() - startedAt;
 
   try {
-    const result = await generateAdvice(bible, focus);
+    const result = await generateAdvice(bible, focus, direction);
     console.info(
       `[api/advise] provider=${result.provider} status=200 attempts=${result.attempts} ms=${duration()}`,
     );
