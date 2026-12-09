@@ -60,6 +60,10 @@ export function describeBible(bible: WorldBible): string {
     );
     if (character.gender === "female" || character.gender === "male") {
       lines.push(`   代词：${character.gender === "female" ? "她" : "他"}`);
+    } else {
+      lines.push(
+        "   代词：设定里没写；按正文已经用过的代词保持一致，第一幕定下之后不许换。",
+      );
     }
     lines.push(`   ${textLine("谁、多大、干什么", character.identity)}`);
     lines.push(`   ${textLine("想要什么", character.wants)}`);
@@ -130,6 +134,7 @@ const TURN_SYSTEM_PROMPT = [
   "人物只能用设定里已有的 id，不能凭空把新角色写进 cast；路人可以出现，但不进账本。",
   "id 只能照抄设定里「（id：…）」后面那串，不要写 c1、c2 这类占位符。",
   "人物的代词以设定里「代词：」那一行为准，全篇只用它；最近原文里如果出现过不一致的代词，以设定为准，不要跟着错。",
+  "同一个角色的代词全篇必须一致，不许中途从「他」变成「她」（或反过来）；最近原文里已经用过的，以那个为准。",
   "不能改设定：世界与人物里已经写下的内容不得推翻；留空的设定由第一幕确定，之后保持一致。",
   "违反世界规则要有代价，并把用到的规则与代价记进 rules_used_add。",
   "facts_add 每回合最多 2 条，只写以后不得推翻的新事实。",

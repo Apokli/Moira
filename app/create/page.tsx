@@ -523,25 +523,29 @@ function Field({
 const GENDER_OPTIONS = [
   { value: "female", label: "女" },
   { value: "male", label: "男" },
-  { value: "", label: "不指定" },
 ] as const satisfies ReadonlyArray<{ value: Gender; label: string }>;
 
-/** 三档代词选择：点击即生效，选中态靠边框与底色区分，原生按钮自带键盘操作。 */
+/** 两档代词选择：点击即生效，选中态靠边框与底色区分，原生按钮自带键盘操作。 */
 function GenderPicker({
   id,
   value,
   onChange,
+  invalid,
 }: {
   id: string;
   value: Gender;
   onChange: (value: Gender) => void;
+  invalid?: boolean;
 }) {
   return (
     <div
       id={id}
       role="group"
       aria-label="代词"
-      className="flex flex-nowrap items-center gap-1"
+      aria-invalid={invalid ? true : undefined}
+      className={`flex flex-nowrap items-center gap-1 rounded-md ${
+        invalid ? "ring-1 ring-red-400/60 ring-offset-2 ring-offset-canvas" : ""
+      }`}
     >
       {GENDER_OPTIONS.map((option) => {
         const selected = value === option.value;
@@ -930,6 +934,7 @@ export default function CreatePage() {
           }
         : previous,
     );
+    clearError(`characters.${id}.gender`);
     markDirty();
   }
 
@@ -1411,15 +1416,22 @@ export default function CreatePage() {
 
   function focusField(key: string) {
     const id = fieldId(key);
+    const genderId = key.endsWith(".gender")
+      ? `gender-${key.split(".")[1]}`
+      : null;
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        const element = document.getElementById(id);
+        const element =
+          document.getElementById(id) ??
+          (genderId === null ? null : document.getElementById(genderId));
         if (!element) {
           return;
         }
         element.scrollIntoView({ block: "center" });
         if (element instanceof HTMLElement) {
-          element.focus({ preventScroll: true });
+          const focusTarget =
+            element.querySelector<HTMLElement>("button") ?? element;
+          focusTarget.focus({ preventScroll: true });
         }
       });
     });
@@ -1568,6 +1580,22 @@ export default function CreatePage() {
     if (issues.length > 0) {
       setStepState(stepForKey(issues[0].key));
       showIssues(issues);
+      return;
+    }
+
+    // 新开一局必须给每个人物选代词；只提示第一个没选的，避免一次弹一串。
+    const genderIndex = cleaned.characters.findIndex(
+      (character) => character.gender === "",
+    );
+    if (genderIndex >= 0) {
+      const character = cleaned.characters[genderIndex];
+      setStepState(3);
+      showIssues([
+        {
+          key: `characters.${character.id}.gender`,
+          message: `给「${characterLabel(character, genderIndex)}」选一下性别：正文里用「他」还是「她」全靠这个。`,
+        },
+      ]);
       return;
     }
 
@@ -2013,6 +2041,9 @@ export default function CreatePage() {
                         <GenderPicker
                           id={`gender-${character.id}`}
                           value={character.gender}
+                          invalid={Boolean(
+                            errors[`characters.${character.id}.gender`],
+                          )}
                           onChange={(value) =>
                             updateCharacterGender(character.id, value)
                           }
@@ -2029,6 +2060,16 @@ export default function CreatePage() {
                         );
                       }}
                     />
+
+                    {errors[`characters.${character.id}.gender`] ? (
+                      <p
+                        id={fieldId(`characters.${character.id}.gender`) + "-error"}
+                        role="alert"
+                        className="text-sm leading-relaxed text-red-300"
+                      >
+                        {errors[`characters.${character.id}.gender`]}
+                      </p>
+                    ) : null}
 
                     <Field
                       id={fieldId(`characters.${character.id}.identity`)}
