@@ -1,4 +1,4 @@
-import { WORLD_LIMITS } from "@/lib/world";
+import { WORLD_LIMITS, type Gender } from "@/lib/world";
 
 /**
  * 人物库只活在本机浏览器里：读、写、导入都走 localStorage，不发任何请求。
@@ -9,6 +9,7 @@ export const CHARACTER_LIBRARY_KEY = "moira.characters.v1";
 export interface LibraryCharacter {
   id: string;
   name: string;
+  gender: Gender;
   identity: string;
   wants: string;
   fears: string;
@@ -22,6 +23,7 @@ export interface LibraryCharacter {
 export interface CharacterLibraryInput {
   id?: string;
   name: string;
+  gender: Gender;
   identity: string;
   wants: string;
   fears: string;
@@ -105,6 +107,15 @@ function readSavedAt(record: Record<string, unknown>): string {
   return new Date().toISOString();
 }
 
+/** 旧条目没有性别；缺失、非字符串或未知取值都按「不指定」读。 */
+function readGender(record: Record<string, unknown>): Gender {
+  const value = record.gender;
+  if (value === "female" || value === "male") {
+    return value;
+  }
+  return "";
+}
+
 /** 把存储或导入里的原始条目归一化；名字为空、字段类型不对都算非法。 */
 function normalize(raw: unknown): LibraryCharacter | null {
   if (!isRecord(raw)) {
@@ -126,6 +137,7 @@ function normalize(raw: unknown): LibraryCharacter | null {
   return {
     id,
     name: texts.name,
+    gender: readGender(raw),
     identity: texts.identity,
     wants: texts.wants,
     fears: texts.fears,
@@ -199,6 +211,7 @@ export function saveCharacter(
         ? character.id.trim()
         : newId(),
     name,
+    gender: character.gender,
     identity: character.identity.trim().slice(0, CHARACTER_TEXT_LIMITS.identity),
     wants: character.wants.trim().slice(0, CHARACTER_TEXT_LIMITS.wants),
     fears: character.fears.trim().slice(0, CHARACTER_TEXT_LIMITS.fears),

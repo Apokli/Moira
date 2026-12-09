@@ -38,6 +38,7 @@ import {
   WORLD_LIMITS,
   parseWorldBible,
   type Character,
+  type Gender,
   type Harshness,
   type Relationship,
   type RelationshipKind,
@@ -108,6 +109,7 @@ function createEmptyCharacter(): Character {
   return {
     id: crypto.randomUUID(),
     name: "",
+    gender: "",
     identity: "",
     wants: "",
     fears: "",
@@ -429,6 +431,7 @@ interface FieldProps {
   hint?: string;
   error?: string;
   advice?: AdviceButtonProps;
+  accessory?: ReactNode;
 }
 
 function Field({
@@ -444,6 +447,7 @@ function Field({
   hint,
   error,
   advice,
+  accessory,
 }: FieldProps) {
   const hintId = `${id}-hint`;
   const errorId = `${id}-error`;
@@ -466,6 +470,7 @@ function Field({
         <span className="shrink-0 text-[0.7rem] text-muted" aria-hidden="true">
           {value.length}/{maxLength}
         </span>
+        {accessory ? <div className="shrink-0">{accessory}</div> : null}
       </div>
       {hint ? (
         <p id={hintId} className="mt-1 text-xs leading-relaxed text-muted">
@@ -505,6 +510,51 @@ function Field({
           {error}
         </p>
       ) : null}
+    </div>
+  );
+}
+
+const GENDER_OPTIONS = [
+  { value: "female", label: "女" },
+  { value: "male", label: "男" },
+  { value: "", label: "不指定" },
+] as const satisfies ReadonlyArray<{ value: Gender; label: string }>;
+
+/** 三档代词选择：点击即生效，选中态靠边框与底色区分，原生按钮自带键盘操作。 */
+function GenderPicker({
+  id,
+  value,
+  onChange,
+}: {
+  id: string;
+  value: Gender;
+  onChange: (value: Gender) => void;
+}) {
+  return (
+    <div
+      id={id}
+      role="group"
+      aria-label="代词"
+      className="flex flex-nowrap items-center gap-1"
+    >
+      {GENDER_OPTIONS.map((option) => {
+        const selected = value === option.value;
+        return (
+          <button
+            key={option.value || "unspecified"}
+            type="button"
+            aria-pressed={selected}
+            onClick={() => onChange(option.value)}
+            className={`inline-flex h-11 min-w-[44px] items-center justify-center rounded-md border px-2.5 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none ${
+              selected
+                ? "border-accent bg-accent/10 text-accent"
+                : "border-line bg-surface text-muted hover:text-ink"
+            }`}
+          >
+            {option.label}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -849,6 +899,20 @@ export default function CreatePage() {
     markDirty();
   }
 
+  function updateCharacterGender(id: string, gender: Gender) {
+    setBible((previous) =>
+      previous
+        ? {
+            ...previous,
+            characters: previous.characters.map((character) =>
+              character.id === id ? { ...character, gender } : character,
+            ),
+          }
+        : previous,
+    );
+    markDirty();
+  }
+
   function updateCharacterText(
     id: string,
     field: CharacterTextField,
@@ -923,6 +987,7 @@ export default function CreatePage() {
       const saved = saveCharacter({
         id: character.libraryId,
         name: character.name,
+        gender: character.gender,
         identity: character.identity,
         wants: character.wants,
         fears: character.fears,
@@ -981,6 +1046,8 @@ export default function CreatePage() {
                 ? {
                     ...character,
                     name: entry.name,
+                    // 库里有性别才覆盖；没有就保留卡片当前的设置。
+                    ...(entry.gender !== "" ? { gender: entry.gender } : {}),
                     identity: entry.identity,
                     wants: entry.wants,
                     fears: entry.fears,
@@ -1866,6 +1933,15 @@ export default function CreatePage() {
                       maxLength={WORLD_LIMITS.characterName}
                       required
                       placeholder="这个人叫什么"
+                      accessory={
+                        <GenderPicker
+                          id={`gender-${character.id}`}
+                          value={character.gender}
+                          onChange={(value) =>
+                            updateCharacterGender(character.id, value)
+                          }
+                        />
+                      }
                       error={errors[`characters.${character.id}.name`]}
                       onChange={(value) => {
                         updateCharacterName(character.id, value);

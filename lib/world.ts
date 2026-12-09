@@ -2,6 +2,9 @@ export type Tone = "cold" | "warm" | "danger" | "absurd" | "restrained";
 
 export type Harshness = "fair-villains" | "relationships" | "real-cost";
 
+/** 空字符串表示不指定；只影响提示词里的代词。 */
+export type Gender = "female" | "male" | "";
+
 export type RelationshipKind =
   | "opposed"
   | "dependent"
@@ -19,6 +22,8 @@ export interface WorldMeta {
 export interface Character {
   id: string;
   name: string;
+  /** 旧草稿没有这个字段，读取时按空字符串处理。 */
+  gender: Gender;
   identity: string;
   wants: string;
   fears: string;
@@ -188,6 +193,25 @@ function asChoice<T extends string>(
   return value as T;
 }
 
+/** 性别只有两种取值；缺失、空串、null 一律按「不指定」处理，兼容旧数据。 */
+function asGender(raw: unknown, path: string): Gender {
+  const value = unwrapValue(raw);
+  if (value === undefined || value === null) {
+    return "";
+  }
+  if (typeof value !== "string") {
+    fail(path, "必须是 female、male 或空。");
+  }
+  const text = value.trim();
+  if (text === "") {
+    return "";
+  }
+  if (text === "female" || text === "male") {
+    return text;
+  }
+  fail(path, "必须是 female、male 或空。");
+}
+
 function asItemList<T>(
   raw: unknown,
   path: string,
@@ -275,6 +299,7 @@ function parseCharacter(
       allowEmpty: options.allowIncomplete,
       max: WORLD_LIMITS.characterName,
     }),
+    gender: asGender(record.gender, `${path}.gender`),
     identity: asText(record.identity, `${path}.identity`, WORLD_LIMITS.identity),
     wants: asText(record.wants, `${path}.wants`, WORLD_LIMITS.wants),
     fears: asText(record.fears, `${path}.fears`, WORLD_LIMITS.fears),

@@ -58,6 +58,9 @@ export function describeBible(bible: WorldBible): string {
     lines.push(
       `${index + 1}. 名字：${character.name}（id：${character.id}）`,
     );
+    if (character.gender === "female" || character.gender === "male") {
+      lines.push(`   代词：${character.gender === "female" ? "她" : "他"}`);
+    }
     lines.push(`   ${textLine("谁、多大、干什么", character.identity)}`);
     lines.push(`   ${textLine("想要什么", character.wants)}`);
     lines.push(`   ${textLine("害怕什么", character.fears)}`);
@@ -95,6 +98,7 @@ const OPEN_SYSTEM_PROMPT = [
   "paragraphs 写 2–4 段，每段 1–400 字，中文；不要生成选项列表，不要问玩家「你要选 A 还是 B」。",
   "ledger 是开场账本：place、time 写清楚；cast 只写设定里已有的人物，id 必须与设定里的人物 id 一字不差；每个在场人物写 at/doing/wantsNow/condition，knows/owes 没有就写空数组。",
   "id 只能照抄设定里「（id：…）」后面那串，不要写 c1、c2 这类占位符。",
+  "人物的代词以设定里「代词：」那一行为准，全篇只用它；最近原文里如果出现过不一致的代词，以设定为准，不要跟着错。",
   "facts 写 0–3 条；open 写 0–3 条；没有就给空数组。",
   "玩家留空的设定由你决定：只能填补空缺，不能推翻玩家已写的内容，而且决定之后整篇保持一致。",
   "不要写未成年性内容、不要写现实政治、不要写真实伤害。",
@@ -109,6 +113,7 @@ const TURN_SYSTEM_PROMPT = [
   "玩家这一回合写下的内容是命令，必须照它推进；玩家没写的事你不能替他做重大决定（不替他杀人、不替他表白、不替他离开），只写他的动作带来的直接后果，以及别人和环境的反应。玩家写「我掏出枪」，就写枪出现的后果，不替他决定是否开枪。",
   "人物只能用设定里已有的 id，不能凭空把新角色写进 cast；路人可以出现，但不进账本。",
   "id 只能照抄设定里「（id：…）」后面那串，不要写 c1、c2 这类占位符。",
+  "人物的代词以设定里「代词：」那一行为准，全篇只用它；最近原文里如果出现过不一致的代词，以设定为准，不要跟着错。",
   "不能改设定：世界与人物里已经写下的内容不得推翻；留空的设定由第一幕确定，之后保持一致。",
   "违反世界规则要有代价，并把用到的规则与代价记进 rules_used_add。",
   "facts_add 每回合最多 2 条，只写以后不得推翻的新事实。",
