@@ -51,6 +51,8 @@ export default function SessionPlayer({
     session.bible.world.name.trim() !== ""
       ? session.bible.world.name.trim()
       : "故事";
+  const currentHint =
+    session.scenes[session.scenes.length - 1]?.hint ?? "";
 
   useEffect(() => {
     if (!shouldScroll.current) {
@@ -175,6 +177,12 @@ export default function SessionPlayer({
         typeof record?.ending === "string" && record.ending.trim() !== ""
           ? record.ending.trim()
           : null;
+      const rawHint =
+        typeof record?.hint === "string" ? record.hint.trim() : "";
+      const hintText =
+        rawHint !== "" && rawHint.length <= SESSION_LIMITS.hint
+          ? rawHint
+          : undefined;
 
       const nextSession: GameSession = {
         ...session,
@@ -186,6 +194,7 @@ export default function SessionPlayer({
             paragraphs,
             action: text,
             ledger: cloneLedger(ledger),
+            ...(hintText === undefined ? {} : { hint: hintText }),
           },
         ],
         ended: endingText !== null,
@@ -336,7 +345,7 @@ export default function SessionPlayer({
                 disabled={sending}
                 onChange={(event) => setInput(event.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="我想……"
+                placeholder={currentHint !== "" ? currentHint : "我想……"}
                 className="min-h-[64px] w-full resize-none rounded-md border border-line bg-surface px-3 py-2 pr-16 pb-7 text-[1rem] leading-relaxed text-ink placeholder:text-muted focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-70"
               />
               <span

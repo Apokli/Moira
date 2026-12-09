@@ -18,6 +18,7 @@ export interface TurnResult {
   paragraphs: string[];
   ledger: Ledger;
   ending: string | null;
+  hint: string | null;
   provider: ProviderName;
   attempts: number;
 }
@@ -26,6 +27,7 @@ interface ParsedTurn {
   paragraphs: string[];
   ledger: Ledger;
   ending: string | null;
+  hint: string | null;
 }
 
 const HAN_RUN = /[\u3400-\u4dbf\u4e00-\u9fff]+/g;
@@ -145,6 +147,7 @@ async function requestTurn(
     paragraphs: parsed.paragraphs,
     ledger: mergeLedger(input.ledger, parsed.update, input.bible),
     ending: parsed.ending,
+    hint: parsed.hint,
   };
 }
 
@@ -163,6 +166,7 @@ export async function generateTurn(input: TurnInput): Promise<TurnResult> {
       paragraphs: mock.paragraphs,
       ledger: mergeLedger(input.ledger, mock.update, input.bible),
       ending: mock.ending,
+      hint: mock.hint,
       provider,
       attempts: 1,
     };

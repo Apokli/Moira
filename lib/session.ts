@@ -40,6 +40,8 @@ export interface SessionScene {
   action?: string;
   /** 这一场结束后的账本快照；旧会话可能没有。 */
   ledger?: Ledger;
+  /** 给下一回合输入框的方向提示；旧会话可能没有。 */
+  hint?: string;
 }
 
 export interface GameSession {
@@ -72,6 +74,7 @@ export const SESSION_LIMITS = {
   rules: 24,
   inputChars: 200,
   cast: 8,
+  hint: 40,
 } as const;
 
 /** 模型每回合返回的增量；mergeLedger 负责把它合进旧账本。 */
@@ -168,6 +171,18 @@ function asTimestamp(value: unknown, path: string): string {
     fail(path, "必须是可解析的时间字符串。");
   }
   return value;
+}
+
+/** hint 只是输入框提示：缺失、空、超长都按缺失处理，绝不因此判失败。 */
+function readHint(raw: unknown): string | undefined {
+  if (typeof raw !== "string") {
+    return undefined;
+  }
+  const text = raw.trim();
+  if (text === "" || text.length > SESSION_LIMITS.hint) {
+    return undefined;
+  }
+  return text;
 }
 
 function readStringList(
@@ -538,6 +553,7 @@ export interface TurnOutput {
   paragraphs: string[];
   update: LedgerUpdate;
   ending: string | null;
+  hint: string | null;
 }
 
 /** 校验 /api/turn 的模型输出。 */
@@ -563,18 +579,19 @@ export function parseTurnOutput(raw: unknown, bible: WorldBible): TurnOutput {
     }
   }
 
-  return { paragraphs, update, ending };
+  return { paragraphs, update, ending, hint: readHint(record.hint) ?? null };
 }
 
 /** 校验 /api/generate 的开场输出。 */
 export function parseOpeningOutput(
   raw: unknown,
   bible: WorldBible,
-): { paragraphs: string[]; ledger: Ledger } {
+): { paragraphs: string[]; ledger: Ledger; hint: string | null } {
   const record = asRecord(raw, "开场输出");
   return {
     paragraphs: parseParagraphs(record.paragraphs),
     ledger: parseOpeningLedger(record.ledger, bible),
+    hint: readHint(record.hint) ?? null,
   };
 }
 
@@ -610,6 +627,10 @@ export function parseSession(raw: unknown): GameSession {
         allowEmpty: true,
         max: SESSION_LIMITS.inputChars,
       });
+    }
+    const hint = readHint(sceneRecord.hint);
+    if (hint !== undefined) {
+      scene.hint = hint;
     }
     if (sceneRecord.ledger !== undefined && sceneRecord.ledger !== null) {
       try {

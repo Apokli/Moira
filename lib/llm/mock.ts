@@ -54,6 +54,7 @@ function trim(text: string, max: number): string {
 export function buildMockOpening(bible: WorldBible): {
   paragraphs: string[];
   ledger: Ledger;
+  hint: string | null;
 } {
   const names = bible.characters
     .map((character) => character.name.trim())
@@ -99,7 +100,7 @@ export function buildMockOpening(bible: WorldBible): {
     turn: 0,
   };
 
-  return { paragraphs, ledger };
+  return { paragraphs, ledger, hint: `${primary}还没动，你会……` };
 }
 
 const TURN_OPENERS = [
@@ -132,7 +133,12 @@ export function buildMockTurn(
   ledger: Ledger,
   _recent: string[][],
   input: string,
-): { paragraphs: string[]; update: LedgerUpdate; ending: string | null } {
+): {
+  paragraphs: string[];
+  update: LedgerUpdate;
+  ending: string | null;
+  hint: string | null;
+} {
   const names = bible.characters
     .map((character) => character.name.trim())
     .filter((name) => name !== "");
@@ -178,6 +184,11 @@ export function buildMockTurn(
     open_done: [],
   };
 
-  return { paragraphs, update, ending: null };
+  return {
+    paragraphs,
+    update,
+    ending: null,
+    hint: `${otherName}还在等你开口，你会……`,
+  };
 }
 

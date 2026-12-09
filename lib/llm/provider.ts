@@ -2,10 +2,11 @@ import type { Ledger } from "@/lib/session";
 
 export type ProviderName = "mock" | "compat";
 
-/** 开场生成结果：段落与开场账本。 */
+/** 开场生成结果：段落、开场账本与输入框提示。 */
 export interface OpeningResult {
   paragraphs: string[];
   ledger: Ledger;
+  hint: string | null;
   provider: ProviderName;
   /** 实际尝试上游的次数；mock 固定为 1。 */
   attempts: number;

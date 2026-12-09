@@ -12,6 +12,7 @@ import { withRetries } from "@/lib/llm/retry";
 interface ParsedOpening {
   paragraphs: string[];
   ledger: ReturnType<typeof parseOpeningOutput>["ledger"];
+  hint: ReturnType<typeof parseOpeningOutput>["hint"];
 }
 
 /** 调一次上游并校验开场输出。 */

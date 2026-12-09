@@ -1548,6 +1548,9 @@ export default function CreatePage() {
         setGenerateError("生成的数据不完整，请稍后再试。");
         return;
       }
+      const rawHint = typeof record?.hint === "string" ? record.hint.trim() : "";
+      const hint =
+        rawHint !== "" && rawHint.length <= 40 ? rawHint : undefined;
 
       const now = new Date().toISOString();
       const session: GameSession = {
@@ -1556,7 +1559,7 @@ export default function CreatePage() {
         ledger,
         initialLedger: cloneLedger(ledger),
         scenes: [
-          { id: "opening", paragraphs, ledger: cloneLedger(ledger) },
+          { id: "opening", paragraphs, ledger: cloneLedger(ledger), hint },
         ],
         ended: false,
         createdAt: now,
