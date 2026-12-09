@@ -52,6 +52,9 @@ export interface GameSession {
   updatedAt: string;
 }
 
+/** lastScenes 给玩家动作加的行首标记；回合接口裁剪 recent 时靠它保住这一行。 */
+export const PLAYER_ACTION_PREFIX = "【玩家这一回合的动作】";
+
 export const SESSION_LIMITS = {
   turns: 60,
   turnParagraphs: 5,
@@ -738,7 +741,7 @@ export function lastScenes(session: GameSession, count = 3): string[][] {
   const picked = session.scenes.slice(-limit).map((scene) => {
     const action = scene.action?.trim() ?? "";
     return [
-      ...(action === "" ? [] : [`【玩家这一回合的动作】${action}`]),
+      ...(action === "" ? [] : [`${PLAYER_ACTION_PREFIX}${action}`]),
       ...scene.paragraphs,
     ];
   });

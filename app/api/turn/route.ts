@@ -3,14 +3,18 @@ import { NextResponse } from "next/server";
 import { attemptsOf, LlmError, playerMessage } from "@/lib/llm/errors";
 import { resolveProvider } from "@/lib/llm/provider";
 import { generateTurn } from "@/lib/llm/turn";
-import { parseLedger, SESSION_LIMITS } from "@/lib/session";
+import {
+  parseLedger,
+  PLAYER_ACTION_PREFIX,
+  SESSION_LIMITS,
+} from "@/lib/session";
 import { parseWorldBible, type WorldBible } from "@/lib/world";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const TURN_INVALID = "模型返回的数据不符合故事格式。";
-const RECENT_INVALID = "请求体 recent 格式不正确。";
+const RECENT_INVALID = "这一回合的上下文格式不对，刷新页面再试。";
 const INPUT_INVALID = `玩家这一回合写的内容必须是 ${SESSION_LIMITS.inputChars} 字以内的非空文本。`;
 
 function json(body: unknown, status: number): NextResponse {
@@ -24,35 +28,51 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "";
 }
 
+/**
+ * 旧页面/旧会话发来的 recent 可能超出当前上限；宽容截断，不因为超限拒掉玩家。
+ * 只有结构不对（不是字符串数组）才算 400。
+ */
 function parseRecent(raw: unknown): string[][] {
   if (!Array.isArray(raw)) {
     throw new Error(RECENT_INVALID);
   }
-  if (raw.length > 3) {
-    throw new Error(RECENT_INVALID);
-  }
 
-  let total = 0;
   const scenes: string[][] = [];
   for (const scene of raw) {
-    if (!Array.isArray(scene) || scene.length > SESSION_LIMITS.turnParagraphs) {
+    if (!Array.isArray(scene)) {
       throw new Error(RECENT_INVALID);
     }
-    const paragraphs: string[] = [];
-    for (const paragraph of scene) {
-      if (typeof paragraph !== "string") {
+    const entries: string[] = [];
+    for (const entry of scene) {
+      if (typeof entry !== "string") {
         throw new Error(RECENT_INVALID);
       }
-      total += paragraph.length;
-      paragraphs.push(paragraph);
+      entries.push(entry);
     }
-    scenes.push(paragraphs);
+    scenes.push(entries);
   }
 
-  if (total > SESSION_LIMITS.recentChars) {
-    throw new Error(RECENT_INVALID);
+  const picked = scenes.slice(-3).map((scene) => {
+    const hasAction = scene[0]?.startsWith(PLAYER_ACTION_PREFIX) ?? false;
+    const action = hasAction ? scene[0] : null;
+    const paragraphs = (hasAction ? scene.slice(1) : scene).slice(
+      -SESSION_LIMITS.turnParagraphs,
+    );
+    return action === null ? paragraphs : [action, ...paragraphs];
+  });
+
+  const charsOf = (scene: string[]): number =>
+    scene.reduce((sum, paragraph) => sum + paragraph.length, 0);
+
+  let total = picked.reduce((sum, scene) => sum + charsOf(scene), 0);
+  while (picked.length > 1 && total > SESSION_LIMITS.recentChars) {
+    total -= charsOf(picked[0]);
+    picked.shift();
   }
-  return scenes;
+  if (picked.length === 1 && total > SESSION_LIMITS.recentChars) {
+    return [[picked[0].join("\n").slice(-SESSION_LIMITS.recentChars)]];
+  }
+  return picked;
 }
 
 export async function POST(request: Request) {
