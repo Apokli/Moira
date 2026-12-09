@@ -151,6 +151,7 @@ export function buildMockTurn(
   ledger: Ledger,
   _recent: string[][],
   input: string,
+  advance = false,
 ): {
   paragraphs: string[];
   update: LedgerUpdate;
@@ -166,9 +167,13 @@ export function buildMockTurn(
   const turn = ledger.turn + 1;
   const action = trim(input, 80);
   // 同一地点最多待 6 回合：第 7 回合换到门外，让前端出现一行场景分隔。
-  const moved = turn === 7;
-  const nextPlace = moved ? `${place}东门外` : place;
-  const nextTime = moved ? "入夜" : ledger.time;
+  const moved = advance || turn === 7;
+  const nextPlace = moved
+    ? advance
+      ? `${place}外`
+      : `${place}东门外`
+    : place;
+  const nextTime = moved ? (advance ? "稍后" : "入夜") : ledger.time;
   const castId =
     ledger.cast.find((member) =>
       bible.characters.some((character) => character.id === member.id),
@@ -176,11 +181,17 @@ export function buildMockTurn(
     bible.characters[0]?.id ??
     "";
 
-  const paragraphs = [
-    `${TURN_OPENERS[(turn - 1) % TURN_OPENERS.length]}${primaryName}照你说的做了。`,
-    `${otherName}${TURN_REACTIONS[(turn - 1) % TURN_REACTIONS.length]}`,
-    TURN_CLOSERS[(turn - 1) % TURN_CLOSERS.length],
-  ];
+  const paragraphs = advance
+    ? [
+        `${primaryName}推门进去的时候，${otherName}已经在里面了。`,
+        `${otherName}正低头做自己的事，听见门响才抬眼。`,
+        "新的地方没有等他。",
+      ]
+    : [
+        `${TURN_OPENERS[(turn - 1) % TURN_OPENERS.length]}${primaryName}照你说的做了。`,
+        `${otherName}${TURN_REACTIONS[(turn - 1) % TURN_REACTIONS.length]}`,
+        TURN_CLOSERS[(turn - 1) % TURN_CLOSERS.length],
+      ];
 
   const update: LedgerUpdate = {
     place: trim(nextPlace, 80),
@@ -191,13 +202,17 @@ export function buildMockTurn(
         : [
             {
               id: castId,
-              doing: trim(`刚做完：${action}`, 80),
+              doing: advance ? "刚换了场景" : trim(`刚做完：${action}`, 80),
               wantsNow: trim(bible.characters[0]?.wants ?? "", 80),
               knows: [trim(`稽核组第 ${turn + 3} 天后来查账`, 80)],
               owes: turn >= 8 ? [trim("欠茶摊三块钱", 80)] : [],
             },
           ],
-    facts_add: [trim(`${primaryName}做了：${action}`, 80)],
+    facts_add: [
+      advance
+        ? trim(`换到了：${nextPlace}`, 80)
+        : trim(`${primaryName}做了：${action}`, 80),
+    ],
     rules_used_add: [],
     open_add: [trim(OPEN_THREADS[(turn - 1) % OPEN_THREADS.length], 80)],
     open_done: [],

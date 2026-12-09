@@ -13,6 +13,7 @@ export interface TurnInput {
   ledger: Ledger;
   recent: string[][];
   input: string;
+  advance?: boolean;
 }
 
 export interface TurnResult {
@@ -31,6 +32,24 @@ interface ParsedTurn {
   hint: string | null;
   /** 这一回合是不是把上一回合已经在要的要求又提了一遍。 */
   repeatRequest: boolean;
+}
+
+/** 快进回合没有换地点也没有换时间；内容已经合法，调用方可以保留最后一版。 */
+class AdvanceUnchangedError extends Error {
+  readonly result: ParsedTurn;
+
+  constructor(result: ParsedTurn) {
+    super("会话数据校验失败：没有换场景。");
+    this.name = "AdvanceUnchangedError";
+    this.result = result;
+  }
+}
+
+function sceneChanged(ledger: Ledger, previous: Ledger): boolean {
+  return (
+    ledger.place.trim() !== previous.place.trim() ||
+    ledger.time.trim() !== previous.time.trim()
+  );
 }
 
 const HAN_RUN = /[\u3400-\u4dbf\u4e00-\u9fff]+/g;
@@ -164,13 +183,18 @@ async function requestTurn(
 ): Promise<ParsedTurn> {
   const raw = await fetchCompatTurn(input, extraUserMessages);
   const parsed = parseTurnOutput(raw, input.bible);
-  return {
+  const ledger = mergeLedger(input.ledger, parsed.update, input.bible);
+  const result: ParsedTurn = {
     paragraphs: parsed.paragraphs,
-    ledger: mergeLedger(input.ledger, parsed.update, input.bible),
+    ledger,
     ending: parsed.ending,
     hint: parsed.hint,
     repeatRequest: repeatsOpenRequest(parsed.update, input.ledger),
   };
+  if (input.advance && !sceneChanged(ledger, input.ledger)) {
+    throw new AdvanceUnchangedError(result);
+  }
+  return result;
 }
 
 /** 调一次上游或 mock，返回已经合并好的新账本；前端不自己合并。 */
@@ -183,10 +207,15 @@ export async function generateTurn(input: TurnInput): Promise<TurnResult> {
       input.ledger,
       input.recent,
       input.input,
+      input.advance ?? false,
     );
+    const ledger = mergeLedger(input.ledger, mock.update, input.bible);
+    if (input.advance && !sceneChanged(ledger, input.ledger)) {
+      console.info("[api/turn] advance-fallback");
+    }
     return {
       paragraphs: mock.paragraphs,
-      ledger: mergeLedger(input.ledger, mock.update, input.bible),
+      ledger,
       ending: mock.ending,
       hint: mock.hint,
       provider,
@@ -207,21 +236,33 @@ export async function generateTurn(input: TurnInput): Promise<TurnResult> {
       },
     );
   } catch (error) {
-    if (!(error instanceof MissingHintError)) {
+    if (error instanceof MissingHintError) {
+      // 正文与账本已经合法，只是三次都没给 hint：保留这一版，用兜底提示收尾。
+      console.info("[api/turn] hint-fallback");
+      const ledger = mergeLedger(input.ledger, error.update, input.bible);
+      if (input.advance && !sceneChanged(ledger, input.ledger)) {
+        console.info("[api/turn] advance-fallback");
+      }
+      first = {
+        value: {
+          paragraphs: error.paragraphs,
+          ledger,
+          ending: error.ending,
+          hint: HINT_FALLBACK,
+          repeatRequest: repeatsOpenRequest(error.update, input.ledger),
+        },
+        attempts: attemptsOf(error),
+      };
+    } else if (error instanceof AdvanceUnchangedError) {
+      // 三次都没换场：保留最后一版，不判 502。
+      console.info("[api/turn] advance-fallback");
+      first = {
+        value: error.result,
+        attempts: attemptsOf(error),
+      };
+    } else {
       throw error;
     }
-    // 正文与账本已经合法，只是三次都没给 hint：保留这一版，用兜底提示收尾。
-    console.info("[api/turn] hint-fallback");
-    first = {
-      value: {
-        paragraphs: error.paragraphs,
-        ledger: mergeLedger(input.ledger, error.update, input.bible),
-        ending: error.ending,
-        hint: HINT_FALLBACK,
-        repeatRequest: repeatsOpenRequest(error.update, input.ledger),
-      },
-      attempts: attemptsOf(error),
-    };
   }
   let best = first;
   let totalAttempts = first.attempts;

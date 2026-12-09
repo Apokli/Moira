@@ -42,6 +42,8 @@ export interface SessionScene {
   ledger?: Ledger;
   /** 给下一回合输入框的方向提示；旧会话可能没有。 */
   hint?: string;
+  /** 这一场是「快进到下一个场景」生成的；旧会话没有这个字段。 */
+  advance?: boolean;
 }
 
 export interface GameSession {
@@ -675,6 +677,9 @@ export function parseSession(raw: unknown): GameSession {
     const hint = readHint(sceneRecord.hint);
     if (hint !== undefined) {
       scene.hint = hint;
+    }
+    if (sceneRecord.advance === true) {
+      scene.advance = true;
     }
     if (sceneRecord.ledger !== undefined && sceneRecord.ledger !== null) {
       try {

@@ -8,6 +8,8 @@ const INVALID_JSON_RETRY =
 const EMPTY_BODY_RETRY = "上一次的回复没有正文，请直接输出 JSON 对象。";
 const HINT_RETRY =
   "上一次的输出缺少 hint。重写同一场，并按要求补上这一回合的 hint。";
+const ADVANCE_RETRY =
+  "上一版没有换场景。这次必须换地点或换时间，写到新场景里已经在发生的事。";
 
 export function isValidationError(error: unknown): error is Error {
   return (
@@ -35,6 +37,9 @@ function retryMessageFor(error: unknown): string | null {
   if (isValidationError(error)) {
     if (error.message.startsWith("会话数据校验失败：缺少 hint")) {
       return HINT_RETRY;
+    }
+    if (error.message.startsWith("会话数据校验失败：没有换场景")) {
+      return ADVANCE_RETRY;
     }
     return `${VALIDATION_RETRY_PREFIX}${error.message}`;
   }

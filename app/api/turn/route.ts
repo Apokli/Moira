@@ -94,6 +94,12 @@ export async function POST(request: Request) {
     return json({ error: "请求体缺少 bible。" }, 400);
   }
 
+  if (record.advance !== undefined && typeof record.advance !== "boolean") {
+    return json({ error: "advance 必须是布尔值。" }, 400);
+  }
+  const advance = record.advance === true;
+  const advanceNote = advance ? " advance=1" : "";
+
   let bible: WorldBible;
   try {
     bible = parseWorldBible(record.bible);
@@ -131,18 +137,21 @@ export async function POST(request: Request) {
     return json({ error: RECENT_INVALID }, 400);
   }
 
-  if (typeof record.input !== "string") {
-    return json({ error: INPUT_INVALID }, 400);
-  }
-  const input = record.input.trim();
-  if (input === "" || input.length > SESSION_LIMITS.inputChars) {
-    return json({ error: INPUT_INVALID }, 400);
+  let input = "";
+  if (!advance) {
+    if (typeof record.input !== "string") {
+      return json({ error: INPUT_INVALID }, 400);
+    }
+    input = record.input.trim();
+    if (input === "" || input.length > SESSION_LIMITS.inputChars) {
+      return json({ error: INPUT_INVALID }, 400);
+    }
   }
 
   try {
-    const result = await generateTurn({ bible, ledger, recent, input });
+    const result = await generateTurn({ bible, ledger, recent, input, advance });
     console.info(
-      `[api/turn] provider=${result.provider} status=200 attempts=${result.attempts} ms=${Date.now() - startedAt}`,
+      `[api/turn] provider=${result.provider} status=200 attempts=${result.attempts} ms=${Date.now() - startedAt}${advanceNote}`,
     );
     return json(result, 200);
   } catch (error) {
@@ -150,7 +159,7 @@ export async function POST(request: Request) {
 
     if (error instanceof LlmError) {
       console.info(
-        `[api/turn] provider=${provider} status=${error.status} reason=llm attempts=${attemptsOf(error)} ms=${duration}`,
+        `[api/turn] provider=${provider} status=${error.status} reason=llm attempts=${attemptsOf(error)} ms=${duration}${advanceNote}`,
       );
       return json({ error: playerMessage(error) }, error.status);
     }
@@ -158,13 +167,13 @@ export async function POST(request: Request) {
     if (errorMessage(error).startsWith("会话数据校验失败")) {
       const detail = errorMessage(error).slice(0, 200);
       console.info(
-        `[api/turn] provider=${provider} status=502 reason=invalid-turn attempts=${attemptsOf(error)} detail=${detail} ms=${duration}`,
+        `[api/turn] provider=${provider} status=502 reason=invalid-turn attempts=${attemptsOf(error)} detail=${detail} ms=${duration}${advanceNote}`,
       );
       return json({ error: TURN_INVALID }, 502);
     }
 
     console.info(
-      `[api/turn] provider=${provider} status=500 reason=unexpected attempts=${attemptsOf(error)} ms=${duration}`,
+      `[api/turn] provider=${provider} status=500 reason=unexpected attempts=${attemptsOf(error)} ms=${duration}${advanceNote}`,
     );
     return json({ error: "写下一回合时出错，请稍后再试。" }, 500);
   }

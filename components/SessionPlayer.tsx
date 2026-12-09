@@ -157,9 +157,9 @@ export default function SessionPlayer({
     setFocusTick((tick) => tick + 1);
   }
 
-  async function submit() {
+  async function sendTurn(advance: boolean) {
     const text = input.trim();
-    if (text === "" || sending || finished) {
+    if (sending || finished || (!advance && text === "")) {
       return;
     }
 
@@ -170,12 +170,21 @@ export default function SessionPlayer({
       const response = await fetch("/api/turn", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          bible: session.bible,
-          ledger: session.ledger,
-          recent: lastScenes(session, 3),
-          input: text,
-        }),
+        body: JSON.stringify(
+          advance
+            ? {
+                bible: session.bible,
+                ledger: session.ledger,
+                recent: lastScenes(session, 3),
+                advance: true,
+              }
+            : {
+                bible: session.bible,
+                ledger: session.ledger,
+                recent: lastScenes(session, 3),
+                input: text,
+              },
+        ),
       });
 
       let payload: unknown = null;
@@ -218,9 +227,9 @@ export default function SessionPlayer({
           {
             id: `turn-${ledger.turn}`,
             paragraphs,
-            action: text,
             ledger: cloneLedger(ledger),
             ...(hintText === undefined ? {} : { hint: hintText }),
+            ...(advance ? { action: "", advance: true } : { action: text }),
           },
         ],
         ended: endingText !== null,
@@ -236,7 +245,10 @@ export default function SessionPlayer({
 
       shouldScroll.current = true;
       setSession(validated);
-      setInput("");
+      // 快进不动输入框：玩家写了一半的字留着，下一次普通回合还能用。
+      if (!advance) {
+        setInput("");
+      }
     } catch (caught) {
       setError(
         caught instanceof Error &&
@@ -247,6 +259,14 @@ export default function SessionPlayer({
     } finally {
       setSending(false);
     }
+  }
+
+  function submit() {
+    return sendTurn(false);
+  }
+
+  function advanceScene() {
+    return sendTurn(true);
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -330,6 +350,19 @@ export default function SessionPlayer({
                     <p key={paragraphIndex}>{paragraph}</p>
                   ))}
                 </div>
+                {scene.advance && !scene.action && canWithdraw(index) ? (
+                  <div className="mt-4 flex justify-end">
+                    <button
+                      type="button"
+                      aria-label="撤回这一场"
+                      disabled={sending}
+                      onClick={() => withdrawScene(index)}
+                      className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md px-3 text-xs text-muted transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      撤回
+                    </button>
+                  </div>
+                ) : null}
               </section>
             );
           })}
@@ -393,7 +426,16 @@ export default function SessionPlayer({
               </span>
             </div>
 
-            <div className="mt-2 flex justify-end">
+            <div className="mt-2 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                aria-label="快进到下一个场景"
+                disabled={sending}
+                onClick={() => void advanceScene()}
+                className="flex min-h-[44px] items-center justify-center rounded-md border border-line px-4 text-sm text-ink transition-colors hover:bg-surface focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                快进到下一个场景
+              </button>
               <button
                 type="submit"
                 disabled={sending || input.trim() === ""}
