@@ -23,6 +23,7 @@ import {
   type LibraryCharacter,
 } from "@/lib/character-library";
 import {
+  cloneLedger,
   parseLedger,
   parseParagraphs,
   saveSession,
@@ -1553,7 +1554,10 @@ export default function CreatePage() {
         version: 1,
         bible: validated,
         ledger,
-        scenes: [{ id: "opening", paragraphs }],
+        initialLedger: cloneLedger(ledger),
+        scenes: [
+          { id: "opening", paragraphs, ledger: cloneLedger(ledger) },
+        ],
         ended: false,
         createdAt: now,
         updatedAt: now,

@@ -38,12 +38,16 @@ export interface SessionScene {
   paragraphs: string[];
   /** 玩家这一回合写下的动作；开场那场没有，旧会话也可能没有。 */
   action?: string;
+  /** 这一场结束后的账本快照；旧会话可能没有。 */
+  ledger?: Ledger;
 }
 
 export interface GameSession {
   version: 1;
   bible: WorldBible;
   ledger: Ledger;
+  /** 开场那一刻的账本快照；撤回第一回合时回到这里。 */
+  initialLedger: Ledger;
   /** scenes[0] 是开场，后面每回合一条。 */
   scenes: SessionScene[];
   ended: boolean;
@@ -99,6 +103,11 @@ export interface LedgerUpdate {
 
 const SESSION_KEY = "moira.session.v1";
 const VALIDATION_PREFIX = "会话数据校验失败";
+
+/** 账本快照必须是深拷贝，不能让两份会话互相改到。 */
+export function cloneLedger(ledger: Ledger): Ledger {
+  return JSON.parse(JSON.stringify(ledger)) as Ledger;
+}
 
 export type SessionLoadResult =
   | { status: "ready"; session: GameSession }
@@ -602,8 +611,37 @@ export function parseSession(raw: unknown): GameSession {
         max: SESSION_LIMITS.inputChars,
       });
     }
+    if (sceneRecord.ledger !== undefined && sceneRecord.ledger !== null) {
+      try {
+        scene.ledger = parseLedger(sceneRecord.ledger, bible);
+      } catch {
+        // 旧数据里的坏快照按缺失处理，不拖垮整份会话。
+      }
+    }
     return scene;
   });
+
+  // 旧会话迁移：没有初始快照就用第一场的快照；都没有时退回当前账本（唯一确定的状态）。
+  let initialLedger: Ledger | undefined;
+  if (record.initialLedger !== undefined && record.initialLedger !== null) {
+    try {
+      initialLedger = parseLedger(record.initialLedger, bible);
+    } catch {
+      initialLedger = undefined;
+    }
+  }
+  if (initialLedger === undefined) {
+    initialLedger =
+      scenes[0]?.ledger !== undefined
+        ? cloneLedger(scenes[0].ledger)
+        : cloneLedger(ledger);
+  }
+
+  // 旧会话没有逐场快照：只给最后一场补当前账本，更早的回合不提供撤回。
+  const lastScene = scenes[scenes.length - 1];
+  if (lastScene !== undefined && lastScene.ledger === undefined) {
+    lastScene.ledger = cloneLedger(ledger);
+  }
 
   if (typeof record.ended !== "boolean") {
     fail("ended", "必须是布尔值。");
@@ -613,6 +651,7 @@ export function parseSession(raw: unknown): GameSession {
     version: 1,
     bible,
     ledger,
+    initialLedger,
     scenes,
     ended: record.ended,
     createdAt: asTimestamp(record.createdAt, "createdAt"),
