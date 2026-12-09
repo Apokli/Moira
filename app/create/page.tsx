@@ -22,8 +22,12 @@ import {
   saveCharacter,
   type LibraryCharacter,
 } from "@/lib/character-library";
-import { saveGenerated } from "@/lib/generated-storage";
-import { parseStory, type Story } from "@/lib/story";
+import {
+  parseLedger,
+  parseParagraphs,
+  saveSession,
+  type GameSession,
+} from "@/lib/session";
 import {
   HARSHNESS_LABELS,
   HARSHNESS_LEVELS,
@@ -1467,15 +1471,28 @@ export default function CreatePage() {
         return;
       }
 
-      let story: Story;
+      let paragraphs: string[];
+      let ledger: GameSession["ledger"];
       try {
-        story = parseStory(record?.story);
+        paragraphs = parseParagraphs(record?.paragraphs);
+        ledger = parseLedger(record?.ledger, validated);
       } catch {
         setGenerateError("生成的数据不完整，请稍后再试。");
         return;
       }
 
-      if (!saveGenerated(story)) {
+      const now = new Date().toISOString();
+      const session: GameSession = {
+        version: 1,
+        bible: validated,
+        ledger,
+        scenes: [{ id: "opening", paragraphs }],
+        ended: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      if (!saveSession(session)) {
         setGenerateError("浏览器不允许写入本地存储，无法保存生成的故事。");
         return;
       }

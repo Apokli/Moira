@@ -1,35 +1,41 @@
-import { parseStory, type Story } from "@/lib/story";
 import type { WorldBible } from "@/lib/world";
-import { fetchCompatStory } from "@/lib/llm/compat";
-import { buildMockStory } from "@/lib/llm/mock";
+import { parseOpeningOutput } from "@/lib/session";
+import { fetchCompatOpening } from "@/lib/llm/compat";
+import { buildMockOpening } from "@/lib/llm/mock";
 import {
   resolveProvider,
-  type GenerateResult,
+  type OpeningResult,
   type ProviderName,
 } from "@/lib/llm/provider";
 import { withRetries } from "@/lib/llm/retry";
 
-/** 调一次上游并校验。 */
-async function requestStory(
-  bible: WorldBible,
-  extraUserMessages: readonly string[],
-): Promise<Story> {
-  const raw = await fetchCompatStory(bible, extraUserMessages);
-  return parseStory(raw);
+interface ParsedOpening {
+  paragraphs: string[];
+  ledger: ReturnType<typeof parseOpeningOutput>["ledger"];
 }
 
-export async function generateStory(
+/** 调一次上游并校验开场输出。 */
+async function requestOpening(
   bible: WorldBible,
-): Promise<GenerateResult> {
+  extraUserMessages: readonly string[],
+): Promise<ParsedOpening> {
+  const raw = await fetchCompatOpening(bible, extraUserMessages);
+  return parseOpeningOutput(raw, bible);
+}
+
+export async function generateOpening(
+  bible: WorldBible,
+): Promise<OpeningResult> {
   const provider: ProviderName = resolveProvider();
 
   if (provider === "mock") {
-    return { story: buildMockStory(bible), provider, attempts: 1 };
+    const opening = buildMockOpening(bible);
+    return { ...opening, provider, attempts: 1 };
   }
 
-  const { value: story, attempts } = await withRetries((extraUserMessages) =>
-    requestStory(bible, extraUserMessages),
+  const { value, attempts } = await withRetries((extraUserMessages) =>
+    requestOpening(bible, extraUserMessages),
   );
 
-  return { story, provider, attempts };
+  return { ...value, provider, attempts };
 }

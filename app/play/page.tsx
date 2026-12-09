@@ -5,22 +5,19 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 
 import PageShell from "@/components/PageShell";
-import StoryPlayer from "@/components/StoryPlayer";
-import {
-  loadGenerated,
-  type GeneratedLoadResult,
-} from "@/lib/generated-storage";
+import SessionPlayer from "@/components/SessionPlayer";
+import { loadSession, type SessionLoadResult } from "@/lib/session";
 
 const MOCK_NOTICE = "当前是离线示范模型，未调用真实模型。";
 
 function PlayContent() {
   const searchParams = useSearchParams();
-  const [result, setResult] = useState<GeneratedLoadResult | null>(null);
+  const [result, setResult] = useState<SessionLoadResult | null>(null);
 
   useEffect(() => {
-    const loaded = loadGenerated();
+    const loaded = loadSession();
     if (loaded.status === "invalid") {
-      console.error("生成的故事数据校验失败。");
+      console.error("会话数据校验失败。");
     }
     setResult(loaded);
   }, []);
@@ -58,9 +55,7 @@ function PlayContent() {
         <p className="text-[1.05rem] leading-[1.8] text-ink">
           生成的故事数据有问题。
         </p>
-        <p className="mt-2 text-sm text-muted">
-          回到创建页重新生成一次。
-        </p>
+        <p className="mt-2 text-sm text-muted">回到创建页重新生成一次。</p>
         <Link
           href="/create"
           className="mt-6 inline-flex min-h-[44px] items-center rounded-md border border-line px-4 text-sm text-ink transition-colors hover:border-accent/60 focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
@@ -71,12 +66,11 @@ function PlayContent() {
     );
   }
 
-  const showMockNotice =
-    searchParams.get("provider") === "mock" || result.story.id.startsWith("mock-");
+  const showMockNotice = searchParams.get("provider") === "mock";
 
   return (
-    <StoryPlayer
-      story={result.story}
+    <SessionPlayer
+      initialSession={result.session}
       notice={showMockNotice ? MOCK_NOTICE : undefined}
     />
   );

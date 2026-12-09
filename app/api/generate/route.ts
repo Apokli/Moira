@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { generateStory } from "@/lib/llm/generate";
+import { generateOpening } from "@/lib/llm/generate";
 import { attemptsOf, LlmError, playerMessage } from "@/lib/llm/errors";
 import { resolveProvider } from "@/lib/llm/provider";
 import { parseWorldBible } from "@/lib/world";
@@ -52,7 +52,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const result = await generateStory(bible);
+    const result = await generateOpening(bible);
     console.info(
       `[api/generate] provider=${result.provider} status=200 attempts=${result.attempts} ms=${Date.now() - startedAt}`,
     );
@@ -67,10 +67,10 @@ export async function POST(request: Request) {
       return json({ error: playerMessage(error) }, error.status);
     }
 
-    if (errorMessage(error).startsWith("故事数据校验失败")) {
+    if (errorMessage(error).startsWith("会话数据校验失败")) {
       const detail = errorMessage(error).slice(0, 200);
       console.info(
-        `[api/generate] provider=${provider} status=502 reason=invalid-story attempts=${attemptsOf(error)} detail=${detail} ms=${duration}`,
+        `[api/generate] provider=${provider} status=502 reason=invalid-opening attempts=${attemptsOf(error)} detail=${detail} ms=${duration}`,
       );
       return json({ error: STORY_INVALID }, 502);
     }
