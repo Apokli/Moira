@@ -68,7 +68,7 @@ export const SESSION_LIMITS = {
   recentChars: 2600,
   entryChars: 80,
   facts: 120,
-  open: 16,
+  open: 5,
   knows: 12,
   owes: 8,
   rules: 24,
@@ -206,14 +206,17 @@ function readStringList(
   raw: unknown,
   path: string,
   maxCount: number,
+  options: { keep?: "first" | "last" } = {},
 ): string[] {
   const items = asArray(raw, path);
   const result: string[] = [];
-  for (const [index, item] of items.entries()) {
-    if (result.length >= maxCount) {
+  const keepLast = options.keep === "last";
+  const start = keepLast ? Math.max(0, items.length - maxCount) : 0;
+  for (let index = start; index < items.length; index += 1) {
+    if (!keepLast && result.length >= maxCount) {
       break;
     }
-    const text = readString(item, `${path}[${index}]`);
+    const text = readString(items[index], `${path}[${index}]`);
     if (!result.includes(text)) {
       result.push(text);
     }
@@ -351,7 +354,9 @@ export function parseLedger(raw: unknown, bible: WorldBible): Ledger {
     open:
       record.open === undefined
         ? []
-        : readStringList(record.open, "ledger.open", SESSION_LIMITS.open),
+        : readStringList(record.open, "ledger.open", SESSION_LIMITS.open, {
+            keep: "last",
+          }),
     turn,
   };
 }
@@ -375,7 +380,9 @@ export function parseOpeningLedger(raw: unknown, bible: WorldBible): Ledger {
     open:
       record.open === undefined
         ? []
-        : readStringList(record.open, "ledger.open", SESSION_LIMITS.open),
+        : readStringList(record.open, "ledger.open", SESSION_LIMITS.open, {
+            keep: "last",
+          }),
     turn: 0,
   };
 }
@@ -707,7 +714,7 @@ export function parseSession(raw: unknown): GameSession {
 }
 
 /** 账本条目比较用：全半角归一、去空白与标点，避免同一件事因写法不同重复入库。 */
-function normalizeLedgerText(text: string): string {
+export function normalizeLedgerText(text: string): string {
   return text
     .normalize("NFKC")
     .replace(/[\s\u3000]+/g, "")
@@ -771,12 +778,18 @@ export function mergeLedger(
     appendLedgerItem(facts, item, SESSION_LIMITS.facts);
   }
 
-  const open = [...ledger.open];
-  for (const item of update.open_add ?? []) {
-    appendLedgerItem(open, item, SESSION_LIMITS.open);
+  const open: string[] = [];
+  const openAdd = update.open_add ?? [];
+  // 先允许旧线头与新增一起进来（去重），再统一裁到最新 5 条，避免新线头被上限挡掉。
+  const openLimit = ledger.open.length + openAdd.length;
+  for (const item of [...ledger.open, ...openAdd]) {
+    appendLedgerItem(open, item, openLimit);
   }
   for (const item of update.open_done ?? []) {
     removeLedgerItem(open, item);
+  }
+  while (open.length > SESSION_LIMITS.open) {
+    open.shift();
   }
 
   const rules = [...ledger.rules];
@@ -879,6 +892,40 @@ export function mergeLedger(
     open,
     turn: nextTurn,
   };
+}
+
+/**
+ * 连续 3 回合没推进的线头：同一句原样存在于最近两场已完成的回合快照，以及这一回合的新账本。
+ * 只在有快照链的新会话里生效；旧会话没有更早的快照，不瞎猜、不伪造历史。
+ */
+export function expireStaleOpen(
+  ledger: Ledger,
+  scenes: SessionScene[],
+): Ledger {
+  const prior = scenes
+    .map((scene) => scene.ledger)
+    .filter(
+      (snapshot): snapshot is Ledger =>
+        snapshot !== undefined && snapshot.turn >= 1,
+    );
+  if (prior.length < 2) {
+    return ledger;
+  }
+  const [previous, beforePrevious] = prior.slice(-2);
+  const kept = ledger.open.filter((item) => {
+    const key = normalizeLedgerText(item);
+    const inPrevious = previous.open.some(
+      (entry) => normalizeLedgerText(entry) === key,
+    );
+    const inBeforePrevious = beforePrevious.open.some(
+      (entry) => normalizeLedgerText(entry) === key,
+    );
+    return !(inPrevious && inBeforePrevious);
+  });
+  if (kept.length === ledger.open.length) {
+    return ledger;
+  }
+  return { ...ledger, open: kept };
 }
 
 /**

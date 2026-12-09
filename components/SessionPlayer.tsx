@@ -12,12 +12,14 @@ import {
 import {
   SESSION_LIMITS,
   cloneLedger,
+  expireStaleOpen,
   lastScenes,
   parseLedger,
   parseParagraphs,
   parseSession,
   saveSession,
   type GameSession,
+  type SessionScene,
 } from "@/lib/session";
 
 interface SessionPlayerProps {
@@ -31,6 +33,29 @@ function readServerError(payload: unknown): string | null {
   }
   const error = (payload as { error?: unknown }).error;
   return typeof error === "string" && error.trim() !== "" ? error : null;
+}
+
+/** 地点或时间变了就写一行小分隔；两个都没变就不出现。 */
+function travelLabel(
+  scene: SessionScene,
+  previous: SessionScene | undefined,
+): string | null {
+  const now = scene.ledger;
+  const before = previous?.ledger;
+  if (now === undefined || before === undefined) {
+    return null;
+  }
+  const place = now.place.trim();
+  const time = now.time.trim();
+  const placeChanged = place !== "" && place !== before.place.trim();
+  const timeChanged = time !== "" && time !== before.time.trim();
+  if (!placeChanged && !timeChanged) {
+    return null;
+  }
+  if (placeChanged && timeChanged) {
+    return `${time}，${place}`;
+  }
+  return placeChanged ? place : time;
 }
 
 export default function SessionPlayer({
@@ -172,7 +197,10 @@ export default function SessionPlayer({
       }
 
       const paragraphs = parseParagraphs(record?.paragraphs);
-      const ledger = parseLedger(record?.ledger, session.bible);
+      const ledger = expireStaleOpen(
+        parseLedger(record?.ledger, session.bible),
+        session.scenes,
+      );
       const endingText =
         typeof record?.ending === "string" && record.ending.trim() !== ""
           ? record.ending.trim()
@@ -256,46 +284,57 @@ export default function SessionPlayer({
         ) : null}
 
         <div className="text-[1.05rem] leading-[1.8] text-ink">
-          {session.scenes.map((scene, index) => (
-            <section key={scene.id} aria-label={`第 ${index} 场`}>
-              {index > 0 ? (
-                <div
-                  aria-hidden="true"
-                  className="my-9 flex items-center justify-center"
-                >
-                  <span className="h-px w-10 bg-line" />
-                </div>
-              ) : null}
-              {scene.action ? (
-                <div className="group mb-4 flex items-start gap-1">
-                  <p className="min-w-0 flex-1 border-l-2 border-line pl-3 text-[0.95rem] leading-relaxed text-muted">
-                    <span className="sr-only">你的行动：</span>
-                    {scene.action}
+          {session.scenes.map((scene, index) => {
+            const travel =
+              index > 0
+                ? travelLabel(scene, session.scenes[index - 1])
+                : null;
+            return (
+              <section key={scene.id} aria-label={`第 ${index} 场`}>
+                {index > 0 ? (
+                  <div
+                    aria-hidden="true"
+                    className="my-9 flex items-center justify-center"
+                  >
+                    <span className="h-px w-10 bg-line" />
+                  </div>
+                ) : null}
+                {travel !== null ? (
+                  <p className="mb-4 text-center text-xs tracking-[0.2em] text-muted">
+                    {travel}
                   </p>
-                  {canWithdraw(index) ? (
-                    <button
-                      type="button"
-                      aria-label="撤回这一句"
-                      disabled={sending}
-                      onClick={() => withdrawScene(index)}
-                      className={`-my-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-xs text-muted transition-opacity hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 ${
-                        index === session.scenes.length - 1
-                          ? "opacity-70 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus-visible:opacity-100"
-                          : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
-                      }`}
-                    >
-                      撤回
-                    </button>
-                  ) : null}
+                ) : null}
+                {scene.action ? (
+                  <div className="group mb-4 flex items-start gap-1">
+                    <p className="min-w-0 flex-1 border-l-2 border-line pl-3 text-[0.95rem] leading-relaxed text-muted">
+                      <span className="sr-only">你的行动：</span>
+                      {scene.action}
+                    </p>
+                    {canWithdraw(index) ? (
+                      <button
+                        type="button"
+                        aria-label="撤回这一句"
+                        disabled={sending}
+                        onClick={() => withdrawScene(index)}
+                        className={`-my-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-xs text-muted transition-opacity hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 ${
+                          index === session.scenes.length - 1
+                            ? "opacity-70 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus-visible:opacity-100"
+                            : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+                        }`}
+                      >
+                        撤回
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+                <div className="space-y-[1.2em]">
+                  {scene.paragraphs.map((paragraph, paragraphIndex) => (
+                    <p key={paragraphIndex}>{paragraph}</p>
+                  ))}
                 </div>
-              ) : null}
-              <div className="space-y-[1.2em]">
-                {scene.paragraphs.map((paragraph, paragraphIndex) => (
-                  <p key={paragraphIndex}>{paragraph}</p>
-                ))}
-              </div>
-            </section>
-          ))}
+              </section>
+            );
+          })}
         </div>
 
         {finished ? (

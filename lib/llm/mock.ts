@@ -100,7 +100,11 @@ export function buildMockOpening(bible: WorldBible): {
     turn: 0,
   };
 
-  return { paragraphs, ledger, hint: `${primary}还没动，你会……` };
+  return {
+    paragraphs,
+    ledger,
+    hint: `先开口问一句、把话岔开，或者等对方先动。`,
+  };
 }
 
 const TURN_OPENERS = [
@@ -127,6 +131,20 @@ const TURN_CLOSERS = [
   "接下来怎么做，仍在你手里。",
 ];
 
+const TURN_HINTS = [
+  "接住这句话、反问一句，或者干脆不吭声。",
+  "顺着往下走、停下来观察，或者直接转身。",
+  "应下这个台阶、讨价还价，或者把话说死。",
+];
+
+const OPEN_THREADS = [
+  "对方还没说清真正想要什么",
+  "门外那件事还没有人提起",
+  "那句欠下的话还没还",
+  "码头上的约定还悬着",
+  "谁先开口还没定",
+];
+
 /** mock 回合：动作由正文上方的「你 · …」行展示，正文只写反应；facts 至少追加一条。 */
 export function buildMockTurn(
   bible: WorldBible,
@@ -147,6 +165,10 @@ export function buildMockTurn(
   const place = ledger.place.trim() !== "" ? ledger.place : "这里";
   const turn = ledger.turn + 1;
   const action = trim(input, 80);
+  // 同一地点最多待 6 回合：第 7 回合换到门外，让前端出现一行场景分隔。
+  const moved = turn === 7;
+  const nextPlace = moved ? `${place}东门外` : place;
+  const nextTime = moved ? "入夜" : ledger.time;
   const castId =
     ledger.cast.find((member) =>
       bible.characters.some((character) => character.id === member.id),
@@ -161,8 +183,8 @@ export function buildMockTurn(
   ];
 
   const update: LedgerUpdate = {
-    place: trim(place, 80),
-    time: `第 ${turn} 回合之后`,
+    place: trim(nextPlace, 80),
+    time: trim(nextTime, 80),
     cast:
       castId === ""
         ? []
@@ -177,10 +199,7 @@ export function buildMockTurn(
           ],
     facts_add: [trim(`${primaryName}做了：${action}`, 80)],
     rules_used_add: [],
-    open_add:
-      turn % 2 === 1
-        ? [trim(`${primaryName}还没决定下一步`, 80)]
-        : [],
+    open_add: [trim(OPEN_THREADS[(turn - 1) % OPEN_THREADS.length], 80)],
     open_done: [],
   };
 
@@ -188,7 +207,7 @@ export function buildMockTurn(
     paragraphs,
     update,
     ending: null,
-    hint: `${otherName}还在等你开口，你会……`,
+    hint: TURN_HINTS[(turn - 1) % TURN_HINTS.length],
   };
 }
 

@@ -5,7 +5,7 @@ import { fetchCompatTurn } from "@/lib/llm/compat";
 import { buildMockTurn } from "@/lib/llm/mock";
 import { resolveProvider, type ProviderName } from "@/lib/llm/provider";
 import { withRetries } from "@/lib/llm/retry";
-import { mergeLedger } from "@/lib/session";
+import { mergeLedger, normalizeLedgerText, type LedgerUpdate } from "@/lib/session";
 
 export interface TurnInput {
   bible: WorldBible;
@@ -28,6 +28,8 @@ interface ParsedTurn {
   ledger: Ledger;
   ending: string | null;
   hint: string | null;
+  /** 这一回合是不是把上一回合已经在要的要求又提了一遍。 */
+  repeatRequest: boolean;
 }
 
 const HAN_RUN = /[\u3400-\u4dbf\u4e00-\u9fff]+/g;
@@ -73,6 +75,16 @@ const ECHO_RETRY_MESSAGE =
   "上一版让人物复述了玩家刚说的话，重写这一场：人物直接回应，不要引用或点评他这句话。";
 const ECHO_RETRY_HARD_MESSAGE =
   "上一版仍在让人物复述玩家说的话，这次删掉这类句子，直接写人物的回应。";
+const REPEAT_RETRY_MESSAGE =
+  "上一版又把已经在要的同一件要求提了一遍。这一回合先把上一个要求的结果给出来（接受、拒绝或改成条件），再推进到新的东西，不要重复索要。";
+
+/** open_add 里有没有和上一回合的 open 同一条（归一后比对，抓不住换句子的改写）。 */
+function repeatsOpenRequest(update: LedgerUpdate, ledger: Ledger): boolean {
+  const before = new Set(ledger.open.map(normalizeLedgerText));
+  return (update.open_add ?? []).some((item) =>
+    before.has(normalizeLedgerText(item)),
+  );
+}
 
 /** 玩家这一回合说出口的话：优先取引号内容，没有引号就取「说/问/喊/答/回」后面的部分。 */
 function playerSpeech(input: string): string {
@@ -148,6 +160,7 @@ async function requestTurn(
     ledger: mergeLedger(input.ledger, parsed.update, input.bible),
     ending: parsed.ending,
     hint: parsed.hint,
+    repeatRequest: repeatsOpenRequest(parsed.update, input.ledger),
   };
 }
 
@@ -179,37 +192,49 @@ export async function generateTurn(input: TurnInput): Promise<TurnResult> {
   let totalAttempts = first.attempts;
   let kind = findEchoKind(input.input, best.value.paragraphs, input.bible);
 
-  if (kind === null) {
-    return { ...best.value, provider, attempts: totalAttempts };
+  // 元话语最多重写两次；引用类只重写一次。
+  if (kind !== null) {
+    const maxRewrites = kind === "meta" ? 2 : 1;
+    for (let rewrite = 1; rewrite <= maxRewrites; rewrite += 1) {
+      console.info(
+        kind === "meta"
+          ? `[api/turn] echo-retry kind=meta attempt=${rewrite}`
+          : "[api/turn] echo-retry kind=quote",
+      );
+      const instruction =
+        rewrite === 1 ? ECHO_RETRY_MESSAGE : ECHO_RETRY_HARD_MESSAGE;
+      try {
+        const next = await withRetries((extraUserMessages) =>
+          requestTurn(input, [instruction, ...extraUserMessages]),
+        );
+        best = next;
+        totalAttempts += next.attempts;
+      } catch {
+        // 重写失败时退回上一版，别让一次复读检查把整回合打死。
+        break;
+      }
+      kind = findEchoKind(input.input, best.value.paragraphs, input.bible);
+      if (kind === null) {
+        break;
+      }
+      if (kind !== "meta") {
+        // 第二版变成引用类：引用类不再追加第三次。
+        break;
+      }
+    }
   }
 
-  // 元话语最多重写两次；引用类只重写一次。
-  const maxRewrites = kind === "meta" ? 2 : 1;
-  for (let rewrite = 1; rewrite <= maxRewrites; rewrite += 1) {
-    console.info(
-      kind === "meta"
-        ? `[api/turn] echo-retry kind=meta attempt=${rewrite}`
-        : "[api/turn] echo-retry kind=quote",
-    );
-    const instruction =
-      rewrite === 1 ? ECHO_RETRY_MESSAGE : ECHO_RETRY_HARD_MESSAGE;
+  // 重复索要：换个说法抓不住，只拦归一后和上一回合 open 相同的那一条。
+  if (best.value.repeatRequest) {
+    console.info("[api/turn] repeat-retry attempt=1");
     try {
       const next = await withRetries((extraUserMessages) =>
-        requestTurn(input, [instruction, ...extraUserMessages]),
+        requestTurn(input, [REPEAT_RETRY_MESSAGE, ...extraUserMessages]),
       );
       best = next;
       totalAttempts += next.attempts;
     } catch {
-      // 重写失败时退回上一版，别让一次复读检查把整回合打死。
-      break;
-    }
-    kind = findEchoKind(input.input, best.value.paragraphs, input.bible);
-    if (kind === null) {
-      break;
-    }
-    if (kind !== "meta") {
-      // 第二版变成引用类：引用类不再追加第三次。
-      break;
+      // 重写失败时保留上一版，重复索要检查不能把整回合打死。
     }
   }
 
