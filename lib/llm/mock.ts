@@ -126,7 +126,7 @@ const TURN_CLOSERS = [
   "接下来怎么做，仍在你手里。",
 ];
 
-/** mock 回合：始终引用玩家输入，facts 至少追加一条。 */
+/** mock 回合：动作由正文上方的「你 · …」行展示，正文只写反应；facts 至少追加一条。 */
 export function buildMockTurn(
   bible: WorldBible,
   ledger: Ledger,
@@ -149,7 +149,7 @@ export function buildMockTurn(
     "";
 
   const paragraphs = [
-    `${TURN_OPENERS[(turn - 1) % TURN_OPENERS.length]}${primaryName}照你说的做了：${action}`,
+    `${TURN_OPENERS[(turn - 1) % TURN_OPENERS.length]}${primaryName}照你说的做了。`,
     `${otherName}${TURN_REACTIONS[(turn - 1) % TURN_REACTIONS.length]}`,
     TURN_CLOSERS[(turn - 1) % TURN_CLOSERS.length],
   ];

@@ -109,7 +109,7 @@ export default function SessionPlayer({
         ledger,
         scenes: [
           ...session.scenes,
-          { id: `turn-${ledger.turn}`, paragraphs },
+          { id: `turn-${ledger.turn}`, paragraphs, action: text },
         ],
         ended: endingText !== null,
         ...(endingText !== null ? { endingReason: endingText } : {}),
@@ -179,6 +179,13 @@ export default function SessionPlayer({
                 >
                   <span className="h-px w-10 bg-line" />
                 </div>
+              ) : null}
+              {scene.action ? (
+                <p className="mb-4 border-l-2 border-line pl-3 text-[0.95rem] leading-relaxed text-muted">
+                  <span>你</span>
+                  <span aria-hidden="true"> · </span>
+                  {scene.action}
+                </p>
               ) : null}
               <div className="space-y-[1.2em]">
                 {scene.paragraphs.map((paragraph, paragraphIndex) => (

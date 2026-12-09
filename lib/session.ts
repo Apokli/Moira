@@ -36,6 +36,8 @@ export interface Ledger {
 export interface SessionScene {
   id: string;
   paragraphs: string[];
+  /** 玩家这一回合写下的动作；开场那场没有，旧会话也可能没有。 */
+  action?: string;
 }
 
 export interface GameSession {
@@ -556,10 +558,17 @@ export function parseSession(raw: unknown): GameSession {
   const scenes = rawScenes.map((item, index) => {
     const path = `scenes[${index}]`;
     const sceneRecord = asRecord(item, path);
-    return {
+    const scene: SessionScene = {
       id: readString(sceneRecord.id, `${path}.id`),
       paragraphs: parseParagraphs(sceneRecord.paragraphs),
     };
+    if (sceneRecord.action !== undefined && sceneRecord.action !== null) {
+      scene.action = readString(sceneRecord.action, `${path}.action`, {
+        allowEmpty: true,
+        max: SESSION_LIMITS.inputChars,
+      });
+    }
+    return scene;
   });
 
   if (typeof record.ended !== "boolean") {
@@ -720,14 +729,19 @@ export function mergeLedger(
 
 /**
  * 给请求用的最近几场；返回「场景 → 段落数组」。
+ * 有 action 的场景把「你：动作」放在第一行，让下一回合仍看得到玩家做过什么。
  * 总字符超过 SESSION_LIMITS.recentChars 时从最早的场景开始丢；
  * 只剩一场时保留末尾 SESSION_LIMITS.recentChars 字。
  */
 export function lastScenes(session: GameSession, count = 3): string[][] {
   const limit = Math.max(0, Math.floor(count));
-  const picked = session.scenes
-    .slice(-limit)
-    .map((scene) => [...scene.paragraphs]);
+  const picked = session.scenes.slice(-limit).map((scene) => {
+    const action = scene.action?.trim() ?? "";
+    return [
+      ...(action === "" ? [] : [`你：${action}`]),
+      ...scene.paragraphs,
+    ];
+  });
 
   const charsOf = (scene: string[]): number =>
     scene.reduce((sum, paragraph) => sum + paragraph.length, 0);
