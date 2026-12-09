@@ -55,7 +55,9 @@ export function describeBible(bible: WorldBible): string {
   ];
 
   bible.characters.forEach((character, index) => {
-    lines.push(`${index + 1}. 名字：${character.name}`);
+    lines.push(
+      `${index + 1}. 名字：${character.name}（id：${character.id}）`,
+    );
     lines.push(`   ${textLine("谁、多大、干什么", character.identity)}`);
     lines.push(`   ${textLine("想要什么", character.wants)}`);
     lines.push(`   ${textLine("害怕什么", character.fears)}`);
@@ -89,9 +91,10 @@ export function describeBible(bible: WorldBible): string {
 const OPEN_SYSTEM_PROMPT = [
   "你是给互动小说写开场的写手。只输出 JSON，不要 Markdown 代码块，不要解释。",
   "输出必须严格符合这个结构：",
-  '{"paragraphs":["第一段","第二段"],"ledger":{"place":"此刻在哪","time":"此刻什么时候","cast":[{"id":"c1","at":"在哪","doing":"在做什么","wantsNow":"此刻想要什么","knows":["知道的事"],"owes":["欠或被欠"],"condition":"伤、醉、被通缉这类当下状态"}],"facts":["已经发生、不可撤销的事"],"open":["还悬着的线头"]}}',
+  '{"paragraphs":["第一段","第二段"],"ledger":{"place":"此刻在哪","time":"此刻什么时候","cast":[{"id":"从设定里照抄的 id","at":"在哪","doing":"在做什么","wantsNow":"此刻想要什么","knows":["知道的事"],"owes":["欠或被欠"],"condition":"伤、醉、被通缉这类当下状态"}],"facts":["已经发生、不可撤销的事"],"open":["还悬着的线头"]}}',
   "paragraphs 写 2–4 段，每段 1–400 字，中文；不要生成选项列表，不要问玩家「你要选 A 还是 B」。",
   "ledger 是开场账本：place、time 写清楚；cast 只写设定里已有的人物，id 必须与设定里的人物 id 一字不差；每个在场人物写 at/doing/wantsNow/condition，knows/owes 没有就写空数组。",
+  "id 只能照抄设定里「（id：…）」后面那串，不要写 c1、c2 这类占位符。",
   "facts 写 0–3 条；open 写 0–3 条；没有就给空数组。",
   "玩家留空的设定由你决定：只能填补空缺，不能推翻玩家已写的内容，而且决定之后整篇保持一致。",
   "不要写未成年性内容、不要写现实政治、不要写真实伤害。",
@@ -100,13 +103,15 @@ const OPEN_SYSTEM_PROMPT = [
 const TURN_SYSTEM_PROMPT = [
   "你是接着写互动小说的写手。只输出 JSON，不要 Markdown 代码块，不要解释。",
   "输出必须严格符合这个结构：",
-  '{"scene":{"paragraphs":["第一段","第二段"]},"update":{"place":"…","time":"…","cast":[{"id":"c1","at":"…","doing":"…","wantsNow":"…","knows_add":["…"],"owes_add":["…"],"condition":"…"}],"facts_add":["…"],"rules_used_add":[{"rule":"…","cost":"…"}],"open_add":["…"],"open_done":["…"]},"ending":{"reason":"…"}}',
+  '{"scene":{"paragraphs":["第一段","第二段"]},"update":{"place":"…","time":"…","cast":[{"id":"从设定里照抄的 id","at":"…","doing":"…","wantsNow":"…","knows_add":["…"],"owes_add":["…"],"condition":"…"}],"facts_add":["…"],"rules_used_add":[{"rule":"…","cost":"…"}],"open_add":["…"],"open_done":["…"]},"ending":{"reason":"…"}}',
   "scene.paragraphs 写 2–4 段，每段 1–400 字，中文。",
   "不要生成选项列表，不要问玩家「你要选 A 还是 B」；每一回合结束在玩家还能继续行动的地方。",
   "玩家这一回合写下的内容是命令，必须照它推进；玩家没写的事你不能替他做重大决定（不替他杀人、不替他表白、不替他离开），只写他的动作带来的直接后果，以及别人和环境的反应。玩家写「我掏出枪」，就写枪出现的后果，不替他决定是否开枪。",
   "人物只能用设定里已有的 id，不能凭空把新角色写进 cast；路人可以出现，但不进账本。",
+  "id 只能照抄设定里「（id：…）」后面那串，不要写 c1、c2 这类占位符。",
   "不能改设定：世界与人物里已经写下的内容不得推翻；留空的设定由第一幕确定，之后保持一致。",
   "违反世界规则要有代价，并把用到的规则与代价记进 rules_used_add。",
+  "facts_add 每回合最多 2 条，只写以后不得推翻的新事实。",
   "facts / knows / owes / rules 只追加，不能改写历史；open_done 只用来标记旧的线头已经收束。",
   "只有剧情自然走到结局时才给 ending；否则不要给 ending，或给 null。",
   "update 里没有变化的字段可以省略；数组字段没有内容时给空数组。",
@@ -114,7 +119,7 @@ const TURN_SYSTEM_PROMPT = [
 ].join("\n");
 
 /** 把账本写成中文清单，供开场与回合提示词共用。 */
-export function describeLedger(ledger: Ledger): string {
+export function describeLedger(ledger: Ledger, bible: WorldBible): string {
   const lines: string[] = [
     textLine("地点", ledger.place),
     textLine("时间", ledger.time),
@@ -126,7 +131,14 @@ export function describeLedger(ledger: Ledger): string {
     lines.push(EMPTY_FIELD);
   } else {
     for (const member of ledger.cast) {
-      lines.push(`- ${member.id}`);
+      const character = bible.characters.find(
+        (item) => item.id === member.id,
+      );
+      lines.push(
+        character === undefined
+          ? `- ${member.id}`
+          : `- ${character.name}（id：${member.id}）`,
+      );
       lines.push(`  ${textLine("在哪", member.at)}`);
       lines.push(`  ${textLine("在做什么", member.doing)}`);
       lines.push(`  ${textLine("此刻想要什么", member.wantsNow)}`);
@@ -205,7 +217,7 @@ export function buildTurnMessages(input: TurnPromptInput): ChatMessage[] {
         describeBible(input.bible),
         "",
         "【账本】",
-        describeLedger(input.ledger),
+        describeLedger(input.ledger, input.bible),
         "",
         "【最近原文】",
         recentText,

@@ -55,11 +55,11 @@ export const SESSION_LIMITS = {
   turnParagraphs: 4,
   paragraphChars: 400,
   entryChars: 80,
-  facts: 30,
-  open: 12,
+  facts: 120,
+  open: 16,
   knows: 8,
   owes: 8,
-  rules: 12,
+  rules: 24,
   inputChars: 200,
   cast: 8,
 } as const;
@@ -357,10 +357,14 @@ export function parseLedgerUpdate(
       const memberPath = `update.cast[${index}]`;
       const memberRecord = asRecord(item, memberPath);
       const id = readString(memberRecord.id, `${memberPath}.id`);
-      if (!knownIds.has(id)) {
+      // 模型有时会拿人物名字当 id；先按名字精确匹配救回来，仍匹配不上才丢弃。
+      const resolvedId = knownIds.has(id)
+        ? id
+        : bible.characters.find((character) => character.name.trim() === id)?.id;
+      if (resolvedId === undefined) {
         continue;
       }
-      const member: LedgerCastUpdate = { id };
+      const member: LedgerCastUpdate = { id: resolvedId };
       if (memberRecord.at !== undefined) {
         member.at = readString(memberRecord.at, `${memberPath}.at`, {
           allowEmpty: true,
