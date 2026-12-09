@@ -23,6 +23,7 @@ import {
   type LibraryCharacter,
 } from "@/lib/character-library";
 import {
+  SESSION_LIMITS,
   cloneLedger,
   parseLedger,
   parseParagraphs,
@@ -1550,7 +1551,9 @@ export default function CreatePage() {
       }
       const rawHint = typeof record?.hint === "string" ? record.hint.trim() : "";
       const hint =
-        rawHint !== "" && rawHint.length <= 40 ? rawHint : undefined;
+        rawHint !== "" && rawHint.length <= SESSION_LIMITS.hint
+          ? rawHint
+          : undefined;
 
       const now = new Date().toISOString();
       const session: GameSession = {

@@ -74,7 +74,7 @@ export const SESSION_LIMITS = {
   rules: 24,
   inputChars: 200,
   cast: 8,
-  hint: 40,
+  hint: 60,
 } as const;
 
 /** 模型每回合返回的增量；mergeLedger 负责把它合进旧账本。 */
@@ -173,16 +173,33 @@ function asTimestamp(value: unknown, path: string): string {
   return value;
 }
 
-/** hint 只是输入框提示：缺失、空、超长都按缺失处理，绝不因此判失败。 */
+/** hint 只是输入框提示：缺失或空按缺失处理；超长按标点截断，绝不因此判失败。 */
+const HINT_ENDINGS = ["。", "，", "；", "、", "——"] as const;
+
+function truncateHint(text: string): string {
+  if (text.length <= SESSION_LIMITS.hint) {
+    return text;
+  }
+  const head = text.slice(0, SESSION_LIMITS.hint);
+  let cut = -1;
+  for (const mark of HINT_ENDINGS) {
+    const index = head.lastIndexOf(mark);
+    if (index >= 0) {
+      cut = Math.max(cut, index + mark.length);
+    }
+  }
+  return cut > 0 ? head.slice(0, cut) : head;
+}
+
 function readHint(raw: unknown): string | undefined {
   if (typeof raw !== "string") {
     return undefined;
   }
   const text = raw.trim();
-  if (text === "" || text.length > SESSION_LIMITS.hint) {
+  if (text === "") {
     return undefined;
   }
-  return text;
+  return truncateHint(text);
 }
 
 function readStringList(
