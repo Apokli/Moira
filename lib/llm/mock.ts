@@ -165,11 +165,8 @@ export function buildMockTurn(
               id: castId,
               doing: trim(`刚做完：${action}`, 80),
               wantsNow: trim(bible.characters[0]?.wants ?? "", 80),
-              knows_add:
-                turn % 2 === 0
-                  ? [trim(`稽核组第 ${turn + 3} 天后来查账`, 80)]
-                  : [],
-              owes_add: [],
+              knows: [trim(`稽核组第 ${turn + 3} 天后来查账`, 80)],
+              owes: turn >= 8 ? [trim("欠茶摊三块钱", 80)] : [],
             },
           ],
     facts_add: [trim(`${primaryName}做了：${action}`, 80)],

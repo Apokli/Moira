@@ -19,8 +19,8 @@ export interface LedgerRule {
 }
 
 /**
- * 只增不改的账本：事实、知道的事、欠的事、用过的规则都只追加；
- * open_done 把已经收束的线头从 open 里移走，owes_done 把已了结的欠账从 owes 里移走。
+ * 账本：facts、open、rules 只增不改；knows / owes 是「此刻仍然成立」的快照，
+ * 每回合整份重写；open_done 把已经收束的线头从 open 里移走。
  */
 export interface Ledger {
   place: string;
@@ -63,8 +63,8 @@ export const SESSION_LIMITS = {
   entryChars: 80,
   facts: 120,
   open: 16,
-  knows: 16,
-  owes: 12,
+  knows: 12,
+  owes: 8,
   rules: 24,
   inputChars: 200,
   cast: 8,
@@ -76,6 +76,11 @@ export interface LedgerCastUpdate {
   at?: string;
   doing?: string;
   wantsNow?: string;
+  /** 此刻仍然成立的信息；给了就整份替换，旧条目不再保留。 */
+  knows?: string[];
+  /** 此刻仍然欠着或被欠的；给了就整份替换。 */
+  owes?: string[];
+  /** 旧会话/旧客户端仍可能只给增量，继续按追加合并。 */
   knows_add?: string[];
   owes_add?: string[];
   condition?: string;
@@ -396,6 +401,22 @@ export function parseLedgerUpdate(
           { allowEmpty: true },
         );
       }
+      const knows = readOptionalStringList(
+        memberRecord.knows,
+        `${memberPath}.knows`,
+        SESSION_LIMITS.knows,
+      );
+      if (knows !== undefined) {
+        member.knows = knows;
+      }
+      const owes = readOptionalStringList(
+        memberRecord.owes,
+        `${memberPath}.owes`,
+        SESSION_LIMITS.owes,
+      );
+      if (owes !== undefined) {
+        member.owes = owes;
+      }
       const knowsAdd = readOptionalStringList(
         memberRecord.knows_add,
         `${memberPath}.knows_add`,
@@ -633,6 +654,15 @@ function appendLedgerItem(
   target.push(text);
 }
 
+/** 整份替换时用：规范化去重后截断到上限。 */
+function replaceLedgerList(items: string[], limit: number): string[] {
+  const result: string[] = [];
+  for (const item of items) {
+    appendLedgerItem(result, item, limit);
+  }
+  return result;
+}
+
 /** 按规范化文本移出一条；匹配不到就什么都不做。 */
 function removeLedgerItem(target: string[], item: unknown): void {
   if (typeof item !== "string") {
@@ -650,7 +680,7 @@ function removeLedgerItem(target: string[], item: unknown): void {
   }
 }
 
-/** 基于旧账本合并增量；这是「只增不改」唯一实现的地方。 */
+/** 基于旧账本合并本回合的更新；facts/open/rules 追加，knows/owes 可整份替换。 */
 export function mergeLedger(
   ledger: Ledger,
   update: LedgerUpdate,
@@ -693,6 +723,8 @@ export function mergeLedger(
     knows: [...member.knows],
     owes: [...member.owes],
   }));
+  /** 这一回合整份重写了 owes 的人；update 级别的 owes_done 不再回删它们。 */
+  const replacedOwes = new Set<string>();
   for (const change of update.cast ?? []) {
     if (!knownIds.has(change.id)) {
       continue;
@@ -729,15 +761,28 @@ export function mergeLedger(
         .trim()
         .slice(0, SESSION_LIMITS.entryChars);
     }
-    for (const item of change.knows_add ?? []) {
-      appendLedgerItem(member.knows, item, SESSION_LIMITS.knows);
+    // 给了整份 knows / owes 就以它为准；否则按旧的增量语义追加，兼容旧会话。
+    if (change.knows !== undefined) {
+      member.knows = replaceLedgerList(change.knows, SESSION_LIMITS.knows);
+    } else {
+      for (const item of change.knows_add ?? []) {
+        appendLedgerItem(member.knows, item, SESSION_LIMITS.knows);
+      }
     }
-    for (const item of change.owes_add ?? []) {
-      appendLedgerItem(member.owes, item, SESSION_LIMITS.owes);
+    if (change.owes !== undefined) {
+      member.owes = replaceLedgerList(change.owes, SESSION_LIMITS.owes);
+      replacedOwes.add(member.id);
+    } else {
+      for (const item of change.owes_add ?? []) {
+        appendLedgerItem(member.owes, item, SESSION_LIMITS.owes);
+      }
     }
   }
   for (const item of update.owes_done ?? []) {
     for (const member of cast) {
+      if (replacedOwes.has(member.id)) {
+        continue;
+      }
       removeLedgerItem(member.owes, item);
     }
   }
