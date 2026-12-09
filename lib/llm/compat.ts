@@ -2,7 +2,6 @@ import type { AdviceTarget } from "@/lib/advice";
 import { buildAdviceMessages } from "@/lib/llm/advice-prompt";
 import { LlmError } from "@/lib/llm/errors";
 import {
-  buildMessages,
   buildOpenMessages,
   buildTurnMessages,
   type ChatMessage,
@@ -156,18 +155,6 @@ async function requestJson(
   } catch {
     throw new LlmError("模型返回的不是合法 JSON", 502, "invalid-json");
   }
-}
-
-/** 生成第一幕：沿用原来的提示词与 3000 token 上限。 */
-export async function fetchCompatStory(
-  bible: WorldBible,
-  extraUserMessages: readonly string[] = [],
-): Promise<unknown> {
-  return requestJson(
-    buildMessages(bible),
-    extraUserMessages,
-    3000,
-  );
 }
 
 /** 生成开场：输出段落与开场账本。 */

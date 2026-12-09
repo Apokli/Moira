@@ -1,14 +1,6 @@
 import type { Ledger } from "@/lib/session";
-import type { Story } from "@/lib/story";
 
 export type ProviderName = "mock" | "compat";
-
-export interface GenerateResult {
-  story: Story;
-  provider: ProviderName;
-  /** 实际尝试上游的次数；mock 固定为 1。 */
-  attempts: number;
-}
 
 /** 开场生成结果：段落与开场账本。 */
 export interface OpeningResult {
