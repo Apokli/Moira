@@ -53,8 +53,7 @@ const STEP_LABELS: ReadonlyArray<{ step: StepNumber; label: string }> = [
   { step: 1, label: "起点" },
   { step: 2, label: "世界" },
   { step: 3, label: "人物" },
-  { step: 4, label: "关系" },
-  { step: 5, label: "确认" },
+  { step: 4, label: "确认" },
 ];
 
 type CharacterTextField =
@@ -247,7 +246,7 @@ function validateStep(step: StepNumber, bible: WorldBible): ValidationIssue[] {
     });
   }
 
-  if (step === 4) {
+  if (step === 3) {
     if (relationships.items.length > WORLD_LIMITS.relationships) {
       issues.push({
         key: "relationships",
@@ -338,9 +337,9 @@ function stepForKey(key: string): StepNumber {
     return 3;
   }
   if (key.startsWith("relationships")) {
-    return 4;
+    return 3;
   }
-  return 5;
+  return 4;
 }
 
 function readServerError(payload: unknown): string | null {
@@ -1306,7 +1305,7 @@ export default function CreatePage() {
     if (!bible) {
       return;
     }
-    if (step === 5) {
+    if (step === 4) {
       handleSave();
       return;
     }
@@ -2018,18 +2017,28 @@ export default function CreatePage() {
           </p>
         ) : null}
 
+        {renderRelationships()}
       </section>
     );
   }
 
-  function renderRelationshipStep() {
+  function renderRelationships() {
     return (
-      <section aria-labelledby="step-4-title" className="mt-8 space-y-6">
-        <StepHeading
-          number={4}
-          title="关系"
-          hint="把人物两两连起来，写下他们之间最紧的那根线。"
-        />
+      <section
+        aria-labelledby="relationships-heading"
+        className="space-y-4 border-t border-line pt-6"
+      >
+        <div>
+          <h3
+            id="relationships-heading"
+            className="font-serif text-[1.1rem] leading-snug text-ink"
+          >
+            人物之间的关系
+          </h3>
+          <p className="mt-1 text-sm leading-relaxed text-muted">
+            关系属于这个故事，不跟人物走；存进人物库时不会带上关系。
+          </p>
+        </div>
 
         <div className="rounded-md border border-accent/30 bg-surface px-4 py-3">
           <p className="text-sm leading-relaxed text-muted">
@@ -2299,9 +2308,9 @@ export default function CreatePage() {
 
   function renderConfirmStep() {
     return (
-      <section aria-labelledby="step-5-title" className="mt-8 space-y-6">
+      <section aria-labelledby="step-4-title" className="mt-8 space-y-6">
         <StepHeading
-          number={5}
+          number={4}
           title="确认"
           hint="回看一下。空字段会显示「未填」。"
         />
@@ -2576,8 +2585,7 @@ export default function CreatePage() {
         {step === 1 ? renderOriginStep() : null}
         {step === 2 ? renderWorldStep() : null}
         {step === 3 ? renderCharacterStep() : null}
-        {step === 4 ? renderRelationshipStep() : null}
-        {step === 5 ? renderConfirmStep() : null}
+        {step === 4 ? renderConfirmStep() : null}
 
         <div className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-canvas/95 backdrop-blur sm:pl-16">
           <div className="mx-auto flex w-full max-w-[32em] items-center justify-between gap-3 px-5 py-3">
@@ -2594,7 +2602,7 @@ export default function CreatePage() {
               type="submit"
               className="flex min-h-[44px] items-center justify-center rounded-md border border-accent/70 bg-accent/10 px-5 text-sm text-accent transition-colors hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none"
             >
-              {step === 5 ? "保存" : "下一步"}
+              {step === 4 ? "保存" : "下一步"}
             </button>
           </div>
         </div>

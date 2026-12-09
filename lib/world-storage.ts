@@ -34,10 +34,17 @@ function readStep(raw: unknown): StepNumber | null {
     return null;
   }
   const step = (raw as Record<string, unknown>).step;
-  if (step === 1 || step === 2 || step === 3 || step === 4 || step === 5) {
+  // 旧草稿是 5 步：4 是关系页（现在并在人物页），5 是确认页。
+  if (step === 1 || step === 2 || step === 3) {
     return step;
   }
-  return null;
+  if (step === 4) {
+    return 3;
+  }
+  if (step === 5) {
+    return 4;
+  }
+  return 1;
 }
 
 /** 读草稿；JSON 损坏、结构不合法或步骤号缺失都当作没有草稿。 */

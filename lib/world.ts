@@ -55,7 +55,7 @@ export interface WorldBible {
 }
 
 /** 向导的五个步骤：起点 → 世界 → 人物 → 关系 → 确认。 */
-export type StepNumber = 1 | 2 | 3 | 4 | 5;
+export type StepNumber = 1 | 2 | 3 | 4;
 
 export const WORLD_LIMITS = {
   oneline: 200,
