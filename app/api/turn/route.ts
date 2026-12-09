@@ -49,7 +49,7 @@ function parseRecent(raw: unknown): string[][] {
     scenes.push(paragraphs);
   }
 
-  if (total > 2000) {
+  if (total > SESSION_LIMITS.recentChars) {
     throw new Error(RECENT_INVALID);
   }
   return scenes;

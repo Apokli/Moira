@@ -52,8 +52,9 @@ export interface GameSession {
 
 export const SESSION_LIMITS = {
   turns: 60,
-  turnParagraphs: 4,
+  turnParagraphs: 5,
   paragraphChars: 400,
+  recentChars: 2600,
   entryChars: 80,
   facts: 120,
   open: 16,
@@ -719,7 +720,8 @@ export function mergeLedger(
 
 /**
  * 给请求用的最近几场；返回「场景 → 段落数组」。
- * 总字符超过 2000 时从最早的场景开始丢；只剩一场时保留末尾 2000 字。
+ * 总字符超过 SESSION_LIMITS.recentChars 时从最早的场景开始丢；
+ * 只剩一场时保留末尾 SESSION_LIMITS.recentChars 字。
  */
 export function lastScenes(session: GameSession, count = 3): string[][] {
   const limit = Math.max(0, Math.floor(count));
@@ -731,14 +733,14 @@ export function lastScenes(session: GameSession, count = 3): string[][] {
     scene.reduce((sum, paragraph) => sum + paragraph.length, 0);
 
   let total = picked.reduce((sum, scene) => sum + charsOf(scene), 0);
-  while (picked.length > 1 && total > 2000) {
+  while (picked.length > 1 && total > SESSION_LIMITS.recentChars) {
     total -= charsOf(picked[0]);
     picked.shift();
   }
 
-  if (picked.length === 1 && total > 2000) {
+  if (picked.length === 1 && total > SESSION_LIMITS.recentChars) {
     const joined = picked[0].join("\n");
-    return [[joined.slice(-2000)]];
+    return [[joined.slice(-SESSION_LIMITS.recentChars)]];
   }
 
   return picked;
