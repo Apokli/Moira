@@ -10,6 +10,8 @@ const HINT_RETRY =
   "上一次的输出缺少 hint。重写同一场，并按要求补上这一回合的 hint。";
 const ADVANCE_RETRY =
   "上一版没有换场景。这次必须换地点或换时间，写到新场景里已经在发生的事。";
+const PLACE_GUARD_RETRY =
+  "玩家这一回合没有要换地方。把这一场留在原地重写：不要替主角提议去某处，也不要让关键人物拍板出发。";
 
 export function isValidationError(error: unknown): error is Error {
   return (
@@ -40,6 +42,9 @@ function retryMessageFor(error: unknown): string | null {
     }
     if (error.message.startsWith("会话数据校验失败：没有换场景")) {
       return ADVANCE_RETRY;
+    }
+    if (error.message.startsWith("会话数据校验失败：玩家没有换地方")) {
+      return PLACE_GUARD_RETRY;
     }
     return `${VALIDATION_RETRY_PREFIX}${error.message}`;
   }

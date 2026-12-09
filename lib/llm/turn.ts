@@ -45,11 +45,30 @@ class AdvanceUnchangedError extends Error {
   }
 }
 
+/** 普通回合里玩家没提移动，模型却换了地点；内容已经合法，三次不改时可保留最后一版。 */
+class PlaceGuardError extends Error {
+  readonly result: ParsedTurn;
+
+  constructor(result: ParsedTurn) {
+    super("会话数据校验失败：玩家没有换地方。");
+    this.name = "PlaceGuardError";
+    this.result = result;
+  }
+}
+
+/** 窄词表：玩家输入里出现这些字就当作可能想移动，宁可放过也不误拦。 */
+const MOVE_SIGNAL =
+  /去|走|来|进|出|上|下|回|到|离开|带|跟|搬|过去|这边|那边/;
+
 function sceneChanged(ledger: Ledger, previous: Ledger): boolean {
   return (
     ledger.place.trim() !== previous.place.trim() ||
     ledger.time.trim() !== previous.time.trim()
   );
+}
+
+function placeChanged(ledger: Ledger, previous: Ledger): boolean {
+  return ledger.place.trim() !== previous.place.trim();
 }
 
 const HAN_RUN = /[\u3400-\u4dbf\u4e00-\u9fff]+/g;
@@ -194,6 +213,13 @@ async function requestTurn(
   if (input.advance && !sceneChanged(ledger, input.ledger)) {
     throw new AdvanceUnchangedError(result);
   }
+  if (
+    !input.advance &&
+    placeChanged(ledger, input.ledger) &&
+    !MOVE_SIGNAL.test(input.input)
+  ) {
+    throw new PlaceGuardError(result);
+  }
   return result;
 }
 
@@ -231,6 +257,8 @@ export async function generateTurn(input: TurnInput): Promise<TurnResult> {
         onRetry: (error, attempt) => {
           if (isMissingHint(error)) {
             console.info(`[api/turn] hint-retry attempt=${attempt}`);
+          } else if (error instanceof PlaceGuardError) {
+            console.info(`[api/turn] place-guard-retry attempt=${attempt}`);
           }
         },
       },
@@ -256,6 +284,13 @@ export async function generateTurn(input: TurnInput): Promise<TurnResult> {
     } else if (error instanceof AdvanceUnchangedError) {
       // 三次都没换场：保留最后一版，不判 502。
       console.info("[api/turn] advance-fallback");
+      first = {
+        value: error.result,
+        attempts: attemptsOf(error),
+      };
+    } else if (error instanceof PlaceGuardError) {
+      // 玩家没提移动、模型三次都要换地方：接受最后一版，不判 502。
+      console.info("[api/turn] place-guard-fallback");
       first = {
         value: error.result,
         attempts: attemptsOf(error),
