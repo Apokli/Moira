@@ -604,7 +604,13 @@ function StepHeading({
   );
 }
 
-function Progress({ step }: { step: StepNumber }) {
+function Progress({
+  step,
+  onJump,
+}: {
+  step: StepNumber;
+  onJump: (step: StepNumber) => void;
+}) {
   return (
     <nav aria-label="创建步骤" className="mt-6">
       <ol className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
@@ -615,18 +621,20 @@ function Progress({ step }: { step: StepNumber }) {
                 ·
               </span>
             ) : null}
-            <span
+            <button
+              type="button"
+              onClick={() => onJump(item.step)}
               aria-current={step === item.step ? "step" : undefined}
-              className={
+              className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md px-2 transition-colors hover:bg-surface hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none ${
                 step === item.step
                   ? "font-semibold text-accent"
                   : step > item.step
                     ? "text-ink/70"
                     : "text-muted"
-              }
+              }`}
             >
               {item.step} {item.label}
-            </span>
+            </button>
           </li>
         ))}
       </ol>
@@ -1329,6 +1337,14 @@ export default function CreatePage() {
     setErrors({});
     setFormError(null);
     setStepState((step - 1) as StepNumber);
+    scrollToTop();
+  }
+
+  /** 步骤标签直接跳转：不校验、不拦截。 */
+  function jumpToStep(next: StepNumber) {
+    setErrors({});
+    setFormError(null);
+    setStepState(next);
     scrollToTop();
   }
 
@@ -2580,7 +2596,7 @@ export default function CreatePage() {
           </p>
         </header>
 
-        <Progress step={step} />
+        <Progress step={step} onJump={jumpToStep} />
 
         {step === 1 ? renderOriginStep() : null}
         {step === 2 ? renderWorldStep() : null}
