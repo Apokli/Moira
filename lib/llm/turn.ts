@@ -1,7 +1,8 @@
 import type { Ledger } from "@/lib/session";
 import type { WorldBible } from "@/lib/world";
-import { parseTurnOutput } from "@/lib/session";
+import { MissingHintError, parseTurnOutput } from "@/lib/session";
 import { fetchCompatTurn } from "@/lib/llm/compat";
+import { attemptsOf } from "@/lib/llm/errors";
 import { buildMockTurn } from "@/lib/llm/mock";
 import { resolveProvider, type ProviderName } from "@/lib/llm/provider";
 import { withRetries } from "@/lib/llm/retry";
@@ -77,6 +78,14 @@ const ECHO_RETRY_HARD_MESSAGE =
   "上一版仍在让人物复述玩家说的话，这次删掉这类句子，直接写人物的回应。";
 const REPEAT_RETRY_MESSAGE =
   "上一版又把已经在要的同一件要求提了一遍。这一回合先把上一个要求的结果给出来（接受、拒绝或改成条件），再推进到新的东西，不要重复索要。";
+const HINT_FALLBACK = "接住对方刚才那句话，或者直接说出你想要什么。";
+
+function isMissingHint(error: unknown): error is Error {
+  return (
+    error instanceof Error &&
+    error.message.startsWith("会话数据校验失败：缺少 hint")
+  );
+}
 
 /** open_add 里有没有和上一回合的 open 同一条（归一后比对，抓不住换句子的改写）。 */
 function repeatsOpenRequest(update: LedgerUpdate, ledger: Ledger): boolean {
@@ -185,9 +194,35 @@ export async function generateTurn(input: TurnInput): Promise<TurnResult> {
     };
   }
 
-  const first = await withRetries((extraUserMessages) =>
-    requestTurn(input, extraUserMessages),
-  );
+  let first: { value: ParsedTurn; attempts: number };
+  try {
+    first = await withRetries(
+      (extraUserMessages) => requestTurn(input, extraUserMessages),
+      {
+        onRetry: (error, attempt) => {
+          if (isMissingHint(error)) {
+            console.info(`[api/turn] hint-retry attempt=${attempt}`);
+          }
+        },
+      },
+    );
+  } catch (error) {
+    if (!(error instanceof MissingHintError)) {
+      throw error;
+    }
+    // 正文与账本已经合法，只是三次都没给 hint：保留这一版，用兜底提示收尾。
+    console.info("[api/turn] hint-fallback");
+    first = {
+      value: {
+        paragraphs: error.paragraphs,
+        ledger: mergeLedger(input.ledger, error.update, input.bible),
+        ending: error.ending,
+        hint: HINT_FALLBACK,
+        repeatRequest: repeatsOpenRequest(error.update, input.ledger),
+      },
+      attempts: attemptsOf(error),
+    };
+  }
   let best = first;
   let totalAttempts = first.attempts;
   let kind = findEchoKind(input.input, best.value.paragraphs, input.bible);

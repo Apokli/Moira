@@ -6,6 +6,8 @@ const VALIDATION_RETRY_PREFIX = "上一次的输出不符合结构，请按同�
 const INVALID_JSON_RETRY =
   "上一次的输出不是合法的 JSON（可能是括号或引号不匹配），请重新输出一个完整的 JSON 对象，不要加代码块。";
 const EMPTY_BODY_RETRY = "上一次的回复没有正文，请直接输出 JSON 对象。";
+const HINT_RETRY =
+  "上一次的输出缺少 hint。重写同一场，并按要求补上这一回合的 hint。";
 
 export function isValidationError(error: unknown): error is Error {
   return (
@@ -31,6 +33,9 @@ function retryMessageFor(error: unknown): string | null {
   }
 
   if (isValidationError(error)) {
+    if (error.message.startsWith("会话数据校验失败：缺少 hint")) {
+      return HINT_RETRY;
+    }
     return `${VALIDATION_RETRY_PREFIX}${error.message}`;
   }
 
@@ -60,6 +65,7 @@ export interface RetryResult<T> {
  */
 export async function withRetries<T>(
   request: (extraUserMessages: readonly string[]) => Promise<T>,
+  options: { onRetry?: (error: unknown, attempt: number) => void } = {},
 ): Promise<RetryResult<T>> {
   const extraUserMessages: string[] = [];
 
@@ -74,6 +80,7 @@ export async function withRetries<T>(
         throw annotateAttempts(error, attempt);
       }
 
+      options.onRetry?.(error, attempt);
       extraUserMessages.push(retryMessage);
     }
   }

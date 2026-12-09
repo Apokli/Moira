@@ -176,7 +176,7 @@ function asTimestamp(value: unknown, path: string): string {
 /** hint 只是输入框提示：缺失或空按缺失处理；超长按标点截断，绝不因此判失败。 */
 const HINT_ENDINGS = ["。", "，", "；", "、", "——"] as const;
 
-function truncateHint(text: string): string {
+export function truncateHint(text: string): string {
   if (text.length <= SESSION_LIMITS.hint) {
     return text;
   }
@@ -580,6 +580,21 @@ export interface TurnOutput {
   hint: string | null;
 }
 
+/** 回合正文与账本已经合法、只缺 hint 时抛这个：调用方可以保留这一版内容。 */
+export class MissingHintError extends Error {
+  readonly paragraphs: string[];
+  readonly update: LedgerUpdate;
+  readonly ending: string | null;
+
+  constructor(output: Omit<TurnOutput, "hint">) {
+    super("会话数据校验失败：缺少 hint，每一回合都必须给出给玩家的方向提示。");
+    this.name = "MissingHintError";
+    this.paragraphs = output.paragraphs;
+    this.update = output.update;
+    this.ending = output.ending;
+  }
+}
+
 /** 校验 /api/turn 的模型输出。 */
 export function parseTurnOutput(raw: unknown, bible: WorldBible): TurnOutput {
   const record = asRecord(raw, "回合输出");
@@ -603,7 +618,12 @@ export function parseTurnOutput(raw: unknown, bible: WorldBible): TurnOutput {
     }
   }
 
-  return { paragraphs, update, ending, hint: readHint(record.hint) ?? null };
+  const hint = readHint(record.hint);
+  if (hint === undefined) {
+    throw new MissingHintError({ paragraphs, update, ending });
+  }
+
+  return { paragraphs, update, ending, hint };
 }
 
 /** 校验 /api/generate 的开场输出。 */

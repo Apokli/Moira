@@ -18,6 +18,7 @@ import {
   parseParagraphs,
   parseSession,
   saveSession,
+  truncateHint,
   type GameSession,
   type SessionScene,
 } from "@/lib/session";
@@ -207,10 +208,7 @@ export default function SessionPlayer({
           : null;
       const rawHint =
         typeof record?.hint === "string" ? record.hint.trim() : "";
-      const hintText =
-        rawHint !== "" && rawHint.length <= SESSION_LIMITS.hint
-          ? rawHint
-          : undefined;
+      const hintText = rawHint === "" ? undefined : truncateHint(rawHint);
 
       const nextSession: GameSession = {
         ...session,
