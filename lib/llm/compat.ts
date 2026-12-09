@@ -1,7 +1,13 @@
 import type { AdviceTarget } from "@/lib/advice";
 import { buildAdviceMessages } from "@/lib/llm/advice-prompt";
 import { LlmError } from "@/lib/llm/errors";
-import { buildMessages, type ChatMessage } from "@/lib/llm/prompt";
+import {
+  buildMessages,
+  buildOpenMessages,
+  buildTurnMessages,
+  type ChatMessage,
+  type TurnPromptInput,
+} from "@/lib/llm/prompt";
 import type { WorldBible } from "@/lib/world";
 
 const DEFAULT_BASE_URL = "https://api.deepseek.com/v1";
@@ -162,6 +168,22 @@ export async function fetchCompatStory(
     extraUserMessages,
     3000,
   );
+}
+
+/** 生成开场：输出段落与开场账本。 */
+export async function fetchCompatOpening(
+  bible: WorldBible,
+  extraUserMessages: readonly string[] = [],
+): Promise<unknown> {
+  return requestJson(buildOpenMessages(bible), extraUserMessages, 3000);
+}
+
+/** 继续一回合：带设定、账本、最近原文与玩家输入。 */
+export async function fetchCompatTurn(
+  input: TurnPromptInput,
+  extraUserMessages: readonly string[] = [],
+): Promise<unknown> {
+  return requestJson(buildTurnMessages(input), extraUserMessages, 3000);
 }
 
 /** 世界顾问：同一套端点与 key，输出更短，token 上限更小。 */

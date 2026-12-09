@@ -9,7 +9,9 @@ const EMPTY_BODY_RETRY = "上一次的回复没有正文，请直接输出 JSON 
 
 export function isValidationError(error: unknown): error is Error {
   return (
-    error instanceof Error && error.message.startsWith("故事数据校验失败")
+    error instanceof Error &&
+    (error.message.startsWith("故事数据校验失败") ||
+      error.message.startsWith("会话数据校验失败"))
   );
 }
 

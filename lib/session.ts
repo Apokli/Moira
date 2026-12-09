@@ -1,0 +1,798 @@
+import { parseWorldBible, type WorldBible } from "@/lib/world";
+
+/** 一个回合里人物的当下状态；id 必须指向 bible 里已有的人物。 */
+export interface LedgerCast {
+  id: string;
+  at: string;
+  doing: string;
+  wantsNow: string;
+  knows: string[];
+  owes: string[];
+  condition: string;
+}
+
+/** 被剧情用过的世界规则与代价。 */
+export interface LedgerRule {
+  rule: string;
+  cost: string;
+  turn: number;
+}
+
+/**
+ * 只增不改的账本：事实、知道的事、欠的事、用过的规则都只追加；
+ * open_done 只把已经收束的线头从 open 里移走，不写回历史。
+ */
+export interface Ledger {
+  place: string;
+  time: string;
+  cast: LedgerCast[];
+  facts: string[];
+  rules: LedgerRule[];
+  open: string[];
+  /** 已完成的回合数；开场为 0。 */
+  turn: number;
+}
+
+export interface SessionScene {
+  id: string;
+  paragraphs: string[];
+}
+
+export interface GameSession {
+  version: 1;
+  bible: WorldBible;
+  ledger: Ledger;
+  /** scenes[0] 是开场，后面每回合一条。 */
+  scenes: SessionScene[];
+  ended: boolean;
+  endingReason?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const SESSION_LIMITS = {
+  turns: 60,
+  turnParagraphs: 4,
+  paragraphChars: 400,
+  entryChars: 80,
+  facts: 30,
+  open: 12,
+  knows: 8,
+  owes: 8,
+  rules: 12,
+  inputChars: 200,
+  cast: 8,
+} as const;
+
+/** 模型每回合返回的增量；mergeLedger 负责把它合进旧账本。 */
+export interface LedgerCastUpdate {
+  id: string;
+  at?: string;
+  doing?: string;
+  wantsNow?: string;
+  knows_add?: string[];
+  owes_add?: string[];
+  condition?: string;
+}
+
+export interface LedgerUpdate {
+  place?: string;
+  time?: string;
+  cast?: LedgerCastUpdate[];
+  facts_add?: string[];
+  rules_used_add?: Array<{ rule: string; cost: string }>;
+  open_add?: string[];
+  open_done?: string[];
+}
+
+const SESSION_KEY = "moira.session.v1";
+const VALIDATION_PREFIX = "会话数据校验失败";
+
+export type SessionLoadResult =
+  | { status: "ready"; session: GameSession }
+  | { status: "missing" }
+  | { status: "invalid" };
+
+function getStorage(): Storage | null {
+  try {
+    if (typeof window === "undefined") {
+      return null;
+    }
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function fail(path: string, reason: string): never {
+  throw new Error(`${VALIDATION_PREFIX}：${path} ${reason}`);
+}
+
+function asRecord(value: unknown, path: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    fail(path, "必须是一个对象。");
+  }
+  return value as Record<string, unknown>;
+}
+
+function asArray(value: unknown, path: string): unknown[] {
+  if (!Array.isArray(value)) {
+    fail(path, "必须是数组。");
+  }
+  return value;
+}
+
+function readString(
+  value: unknown,
+  path: string,
+  options: { allowEmpty?: boolean; max?: number } = {},
+): string {
+  if (typeof value !== "string") {
+    fail(path, "必须是字符串。");
+  }
+  const text = value.trim();
+  if (options.allowEmpty !== true && text === "") {
+    fail(path, "不能是空字符串。");
+  }
+  const max = options.max ?? SESSION_LIMITS.entryChars;
+  return text.length > max ? text.slice(0, max) : text;
+}
+
+function asTimestamp(value: unknown, path: string): string {
+  if (
+    typeof value !== "string" ||
+    value.trim() === "" ||
+    Number.isNaN(Date.parse(value))
+  ) {
+    fail(path, "必须是可解析的时间字符串。");
+  }
+  return value;
+}
+
+function readStringList(
+  raw: unknown,
+  path: string,
+  maxCount: number,
+): string[] {
+  const items = asArray(raw, path);
+  const result: string[] = [];
+  for (const [index, item] of items.entries()) {
+    if (result.length >= maxCount) {
+      break;
+    }
+    const text = readString(item, `${path}[${index}]`);
+    if (!result.includes(text)) {
+      result.push(text);
+    }
+  }
+  return result;
+}
+
+function readOptionalStringList(
+  raw: unknown,
+  path: string,
+  maxCount: number,
+): string[] | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+  return readStringList(raw, path, maxCount);
+}
+
+function readCastMembers(
+  raw: unknown,
+  path: string,
+  bible: WorldBible,
+  options: { dropUnknown: boolean },
+): LedgerCast[] {
+  const items = asArray(raw, path);
+  const knownIds = new Set(bible.characters.map((character) => character.id));
+  const result: LedgerCast[] = [];
+
+  for (const [index, item] of items.entries()) {
+    if (result.length >= SESSION_LIMITS.cast) {
+      break;
+    }
+    const memberPath = `${path}[${index}]`;
+    const record = asRecord(item, memberPath);
+    const id = readString(record.id, `${memberPath}.id`);
+    if (!knownIds.has(id)) {
+      if (options.dropUnknown) {
+        continue;
+      }
+      fail(`${memberPath}.id`, `必须引用设定里已有的人物 id。`);
+    }
+    if (result.some((member) => member.id === id)) {
+      continue;
+    }
+    result.push({
+      id,
+      at: readString(record.at ?? "", `${memberPath}.at`, {
+        allowEmpty: true,
+      }),
+      doing: readString(record.doing ?? "", `${memberPath}.doing`, {
+        allowEmpty: true,
+      }),
+      wantsNow: readString(record.wantsNow ?? "", `${memberPath}.wantsNow`, {
+        allowEmpty: true,
+      }),
+      knows:
+        record.knows === undefined
+          ? []
+          : readStringList(
+              record.knows,
+              `${memberPath}.knows`,
+              SESSION_LIMITS.knows,
+            ),
+      owes:
+        record.owes === undefined
+          ? []
+          : readStringList(record.owes, `${memberPath}.owes`, SESSION_LIMITS.owes),
+      condition: readString(record.condition ?? "", `${memberPath}.condition`, {
+        allowEmpty: true,
+      }),
+    });
+  }
+
+  return result;
+}
+
+function readRules(raw: unknown, path: string, turn: number): LedgerRule[] {
+  const items = asArray(raw, path);
+  const result: LedgerRule[] = [];
+  for (const [index, item] of items.entries()) {
+    if (result.length >= SESSION_LIMITS.rules) {
+      break;
+    }
+    const itemPath = `${path}[${index}]`;
+    const record = asRecord(item, itemPath);
+    const ruleTurn = record.turn;
+    if (
+      typeof ruleTurn !== "number" ||
+      !Number.isInteger(ruleTurn) ||
+      ruleTurn < 1 ||
+      ruleTurn > turn
+    ) {
+      fail(`${itemPath}.turn`, "必须是已经发生过的回合数。");
+    }
+    result.push({
+      rule: readString(record.rule, `${itemPath}.rule`),
+      cost: readString(record.cost ?? "", `${itemPath}.cost`, {
+        allowEmpty: true,
+      }),
+      turn: ruleTurn,
+    });
+  }
+  return result;
+}
+
+/** 严格读取账本；未知人物的 id 判非法，供存储与请求体校验用。 */
+export function parseLedger(raw: unknown, bible: WorldBible): Ledger {
+  const record = asRecord(raw, "ledger");
+  const turn = record.turn;
+  if (
+    typeof turn !== "number" ||
+    !Number.isInteger(turn) ||
+    turn < 0 ||
+    turn > SESSION_LIMITS.turns
+  ) {
+    fail("ledger.turn", `必须是 0 到 ${SESSION_LIMITS.turns} 之间的整数。`);
+  }
+
+  return {
+    place: readString(record.place ?? "", "ledger.place", {
+      allowEmpty: true,
+    }),
+    time: readString(record.time ?? "", "ledger.time", { allowEmpty: true }),
+    cast: readCastMembers(record.cast ?? [], "ledger.cast", bible, {
+      dropUnknown: false,
+    }),
+    facts:
+      record.facts === undefined
+        ? []
+        : readStringList(record.facts, "ledger.facts", SESSION_LIMITS.facts),
+    rules:
+      record.rules === undefined
+        ? []
+        : readRules(record.rules, "ledger.rules", turn),
+    open:
+      record.open === undefined
+        ? []
+        : readStringList(record.open, "ledger.open", SESSION_LIMITS.open),
+    turn,
+  };
+}
+
+/** 开场账本没有 rules，turn 固定为 0；模型偶尔写出的路人 id 直接丢掉。 */
+export function parseOpeningLedger(raw: unknown, bible: WorldBible): Ledger {
+  const record = asRecord(raw, "ledger");
+  return {
+    place: readString(record.place ?? "", "ledger.place", {
+      allowEmpty: true,
+    }),
+    time: readString(record.time ?? "", "ledger.time", { allowEmpty: true }),
+    cast: readCastMembers(record.cast ?? [], "ledger.cast", bible, {
+      dropUnknown: true,
+    }),
+    facts:
+      record.facts === undefined
+        ? []
+        : readStringList(record.facts, "ledger.facts", SESSION_LIMITS.facts),
+    rules: [],
+    open:
+      record.open === undefined
+        ? []
+        : readStringList(record.open, "ledger.open", SESSION_LIMITS.open),
+    turn: 0,
+  };
+}
+
+/** 读取模型给出的回合增量；未知人物 id 交给 mergeLedger 丢弃。 */
+export function parseLedgerUpdate(
+  raw: unknown,
+  bible: WorldBible,
+): LedgerUpdate {
+  const record = asRecord(raw, "update");
+  const update: LedgerUpdate = {};
+
+  if (record.place !== undefined) {
+    update.place = readString(record.place, "update.place", {
+      allowEmpty: true,
+    });
+  }
+  if (record.time !== undefined) {
+    update.time = readString(record.time, "update.time", {
+      allowEmpty: true,
+    });
+  }
+
+  if (record.cast !== undefined) {
+    const items = asArray(record.cast, "update.cast");
+    const knownIds = new Set(bible.characters.map((character) => character.id));
+    const cast: LedgerCastUpdate[] = [];
+    for (const [index, item] of items.entries()) {
+      if (cast.length >= SESSION_LIMITS.cast) {
+        break;
+      }
+      const memberPath = `update.cast[${index}]`;
+      const memberRecord = asRecord(item, memberPath);
+      const id = readString(memberRecord.id, `${memberPath}.id`);
+      if (!knownIds.has(id)) {
+        continue;
+      }
+      const member: LedgerCastUpdate = { id };
+      if (memberRecord.at !== undefined) {
+        member.at = readString(memberRecord.at, `${memberPath}.at`, {
+          allowEmpty: true,
+        });
+      }
+      if (memberRecord.doing !== undefined) {
+        member.doing = readString(memberRecord.doing, `${memberPath}.doing`, {
+          allowEmpty: true,
+        });
+      }
+      if (memberRecord.wantsNow !== undefined) {
+        member.wantsNow = readString(
+          memberRecord.wantsNow,
+          `${memberPath}.wantsNow`,
+          { allowEmpty: true },
+        );
+      }
+      if (memberRecord.condition !== undefined) {
+        member.condition = readString(
+          memberRecord.condition,
+          `${memberPath}.condition`,
+          { allowEmpty: true },
+        );
+      }
+      const knowsAdd = readOptionalStringList(
+        memberRecord.knows_add,
+        `${memberPath}.knows_add`,
+        SESSION_LIMITS.knows,
+      );
+      if (knowsAdd !== undefined) {
+        member.knows_add = knowsAdd;
+      }
+      const owesAdd = readOptionalStringList(
+        memberRecord.owes_add,
+        `${memberPath}.owes_add`,
+        SESSION_LIMITS.owes,
+      );
+      if (owesAdd !== undefined) {
+        member.owes_add = owesAdd;
+      }
+      cast.push(member);
+    }
+    update.cast = cast;
+  }
+
+  const factsAdd = readOptionalStringList(
+    record.facts_add,
+    "update.facts_add",
+    SESSION_LIMITS.facts,
+  );
+  if (factsAdd !== undefined) {
+    update.facts_add = factsAdd;
+  }
+
+  const openAdd = readOptionalStringList(
+    record.open_add,
+    "update.open_add",
+    SESSION_LIMITS.open,
+  );
+  if (openAdd !== undefined) {
+    update.open_add = openAdd;
+  }
+
+  const openDone = readOptionalStringList(
+    record.open_done,
+    "update.open_done",
+    SESSION_LIMITS.open,
+  );
+  if (openDone !== undefined) {
+    update.open_done = openDone;
+  }
+
+  if (record.rules_used_add !== undefined) {
+    const items = asArray(record.rules_used_add, "update.rules_used_add");
+    const rules: Array<{ rule: string; cost: string }> = [];
+    for (const [index, item] of items.entries()) {
+      if (rules.length >= SESSION_LIMITS.rules) {
+        break;
+      }
+      const itemPath = `update.rules_used_add[${index}]`;
+      const itemRecord = asRecord(item, itemPath);
+      rules.push({
+        rule: readString(itemRecord.rule, `${itemPath}.rule`),
+        cost: readString(itemRecord.cost ?? "", `${itemPath}.cost`, {
+          allowEmpty: true,
+        }),
+      });
+    }
+    update.rules_used_add = rules;
+  }
+
+  return update;
+}
+
+/** 模型写的段落：空段丢弃，1–4 段，每段不超过 400 字。 */
+export function parseParagraphs(raw: unknown): string[] {
+  const items = asArray(raw, "paragraphs");
+  const paragraphs: string[] = [];
+  for (const [index, item] of items.entries()) {
+    if (typeof item !== "string") {
+      fail(`paragraphs[${index}]`, "必须是字符串。");
+    }
+    const text = item.trim();
+    if (text === "") {
+      continue;
+    }
+    if (text.length > SESSION_LIMITS.paragraphChars) {
+      fail(
+        `paragraphs[${index}]`,
+        `不能超过 ${SESSION_LIMITS.paragraphChars} 字。`,
+      );
+    }
+    paragraphs.push(text);
+  }
+  if (paragraphs.length === 0) {
+    fail("paragraphs", "至少要有一段。");
+  }
+  if (paragraphs.length > SESSION_LIMITS.turnParagraphs) {
+    fail("paragraphs", `最多 ${SESSION_LIMITS.turnParagraphs} 段。`);
+  }
+  return paragraphs;
+}
+
+export interface TurnOutput {
+  paragraphs: string[];
+  update: LedgerUpdate;
+  ending: string | null;
+}
+
+/** 校验 /api/turn 的模型输出。 */
+export function parseTurnOutput(raw: unknown, bible: WorldBible): TurnOutput {
+  const record = asRecord(raw, "回合输出");
+  const scene = asRecord(record.scene, "scene");
+  const paragraphs = parseParagraphs(scene.paragraphs);
+  const update =
+    record.update === undefined
+      ? {}
+      : parseLedgerUpdate(record.update, bible);
+
+  let ending: string | null = null;
+  if (
+    record.ending !== undefined &&
+    record.ending !== null &&
+    record.ending !== false
+  ) {
+    const endingRecord = asRecord(record.ending, "ending");
+    const reason = endingRecord.reason;
+    if (typeof reason === "string" && reason.trim() !== "") {
+      ending = reason.trim().slice(0, SESSION_LIMITS.paragraphChars);
+    }
+  }
+
+  return { paragraphs, update, ending };
+}
+
+/** 校验 /api/generate 的开场输出。 */
+export function parseOpeningOutput(
+  raw: unknown,
+  bible: WorldBible,
+): { paragraphs: string[]; ledger: Ledger } {
+  const record = asRecord(raw, "开场输出");
+  return {
+    paragraphs: parseParagraphs(record.paragraphs),
+    ledger: parseOpeningLedger(record.ledger, bible),
+  };
+}
+
+/**
+ * 严格读取会话；scenes 必须正好是「开场 + 已完成回合数」。
+ * 任何结构问题都抛带「会话数据校验失败」前缀的中文 Error。
+ */
+export function parseSession(raw: unknown): GameSession {
+  const record = asRecord(raw, "会话");
+  if (record.version !== 1) {
+    fail("version", "必须是数字 1。");
+  }
+
+  const bible = parseWorldBible(record.bible);
+  const ledger = parseLedger(record.ledger, bible);
+
+  const rawScenes = asArray(record.scenes, "scenes");
+  if (rawScenes.length !== ledger.turn + 1) {
+    fail(
+      "scenes",
+      `长度必须等于账本回合数 + 1（${ledger.turn + 1}），实际是 ${rawScenes.length}。`,
+    );
+  }
+  const scenes = rawScenes.map((item, index) => {
+    const path = `scenes[${index}]`;
+    const sceneRecord = asRecord(item, path);
+    return {
+      id: readString(sceneRecord.id, `${path}.id`),
+      paragraphs: parseParagraphs(sceneRecord.paragraphs),
+    };
+  });
+
+  if (typeof record.ended !== "boolean") {
+    fail("ended", "必须是布尔值。");
+  }
+
+  const result: GameSession = {
+    version: 1,
+    bible,
+    ledger,
+    scenes,
+    ended: record.ended,
+    createdAt: asTimestamp(record.createdAt, "createdAt"),
+    updatedAt: asTimestamp(record.updatedAt, "updatedAt"),
+  };
+
+  if (record.endingReason !== undefined && record.endingReason !== null) {
+    result.endingReason = readString(record.endingReason, "endingReason", {
+      allowEmpty: true,
+      max: SESSION_LIMITS.paragraphChars,
+    });
+  }
+
+  return result;
+}
+
+/** 基于旧账本合并增量；这是「只增不改」唯一实现的地方。 */
+export function mergeLedger(
+  ledger: Ledger,
+  update: LedgerUpdate,
+  bible: WorldBible,
+): Ledger {
+  const knownIds = new Set(bible.characters.map((character) => character.id));
+  const nextTurn = ledger.turn + 1;
+
+  const facts = [...ledger.facts];
+  for (const item of update.facts_add ?? []) {
+    if (facts.length >= SESSION_LIMITS.facts) {
+      break;
+    }
+    const text = item.trim().slice(0, SESSION_LIMITS.entryChars);
+    if (text !== "" && !facts.includes(text)) {
+      facts.push(text);
+    }
+  }
+
+  const open = [...ledger.open];
+  for (const item of update.open_add ?? []) {
+    if (open.length >= SESSION_LIMITS.open) {
+      break;
+    }
+    const text = item.trim().slice(0, SESSION_LIMITS.entryChars);
+    if (text !== "" && !open.includes(text)) {
+      open.push(text);
+    }
+  }
+  for (const item of update.open_done ?? []) {
+    const text = item.trim().slice(0, SESSION_LIMITS.entryChars);
+    const index = open.indexOf(text);
+    if (index >= 0) {
+      open.splice(index, 1);
+    }
+  }
+
+  const rules = [...ledger.rules];
+  for (const item of update.rules_used_add ?? []) {
+    if (rules.length >= SESSION_LIMITS.rules) {
+      break;
+    }
+    const rule = item.rule.trim().slice(0, SESSION_LIMITS.entryChars);
+    if (rule === "") {
+      continue;
+    }
+    rules.push({
+      rule,
+      cost: item.cost.trim().slice(0, SESSION_LIMITS.entryChars),
+      turn: nextTurn,
+    });
+  }
+
+  const cast = ledger.cast.map((member) => ({
+    ...member,
+    knows: [...member.knows],
+    owes: [...member.owes],
+  }));
+  for (const change of update.cast ?? []) {
+    if (!knownIds.has(change.id)) {
+      continue;
+    }
+    let member = cast.find((candidate) => candidate.id === change.id);
+    if (!member) {
+      if (cast.length >= SESSION_LIMITS.cast) {
+        continue;
+      }
+      member = {
+        id: change.id,
+        at: "",
+        doing: "",
+        wantsNow: "",
+        knows: [],
+        owes: [],
+        condition: "",
+      };
+      cast.push(member);
+    }
+    if (change.at !== undefined) {
+      member.at = change.at.trim().slice(0, SESSION_LIMITS.entryChars);
+    }
+    if (change.doing !== undefined) {
+      member.doing = change.doing.trim().slice(0, SESSION_LIMITS.entryChars);
+    }
+    if (change.wantsNow !== undefined) {
+      member.wantsNow = change.wantsNow
+        .trim()
+        .slice(0, SESSION_LIMITS.entryChars);
+    }
+    if (change.condition !== undefined) {
+      member.condition = change.condition
+        .trim()
+        .slice(0, SESSION_LIMITS.entryChars);
+    }
+    for (const item of change.knows_add ?? []) {
+      if (member.knows.length >= SESSION_LIMITS.knows) {
+        break;
+      }
+      const text = item.trim().slice(0, SESSION_LIMITS.entryChars);
+      if (text !== "" && !member.knows.includes(text)) {
+        member.knows.push(text);
+      }
+    }
+    for (const item of change.owes_add ?? []) {
+      if (member.owes.length >= SESSION_LIMITS.owes) {
+        break;
+      }
+      const text = item.trim().slice(0, SESSION_LIMITS.entryChars);
+      if (text !== "" && !member.owes.includes(text)) {
+        member.owes.push(text);
+      }
+    }
+  }
+
+  return {
+    place:
+      update.place !== undefined && update.place.trim() !== ""
+        ? update.place.trim().slice(0, SESSION_LIMITS.entryChars)
+        : ledger.place,
+    time:
+      update.time !== undefined && update.time.trim() !== ""
+        ? update.time.trim().slice(0, SESSION_LIMITS.entryChars)
+        : ledger.time,
+    cast,
+    facts,
+    rules,
+    open,
+    turn: nextTurn,
+  };
+}
+
+/**
+ * 给请求用的最近几场；返回「场景 → 段落数组」。
+ * 总字符超过 2000 时从最早的场景开始丢；只剩一场时保留末尾 2000 字。
+ */
+export function lastScenes(session: GameSession, count = 3): string[][] {
+  const limit = Math.max(0, Math.floor(count));
+  const picked = session.scenes
+    .slice(-limit)
+    .map((scene) => [...scene.paragraphs]);
+
+  const charsOf = (scene: string[]): number =>
+    scene.reduce((sum, paragraph) => sum + paragraph.length, 0);
+
+  let total = picked.reduce((sum, scene) => sum + charsOf(scene), 0);
+  while (picked.length > 1 && total > 2000) {
+    total -= charsOf(picked[0]);
+    picked.shift();
+  }
+
+  if (picked.length === 1 && total > 2000) {
+    const joined = picked[0].join("\n");
+    return [[joined.slice(-2000)]];
+  }
+
+  return picked;
+}
+
+export function emptyLedger(): Ledger {
+  return {
+    place: "",
+    time: "",
+    cast: [],
+    facts: [],
+    rules: [],
+    open: [],
+    turn: 0,
+  };
+}
+
+/** 读会话；缺失、损坏或结构不对都不抛异常。 */
+export function loadSession(): SessionLoadResult {
+  try {
+    const storage = getStorage();
+    if (!storage) {
+      return { status: "missing" };
+    }
+    const rawText = storage.getItem(SESSION_KEY);
+    if (rawText === null) {
+      return { status: "missing" };
+    }
+    const raw: unknown = JSON.parse(rawText);
+    return { status: "ready", session: parseSession(raw) };
+  } catch {
+    return { status: "invalid" };
+  }
+}
+
+/** 写会话；隐私模式或配额不足时返回 false，不抛异常。 */
+export function saveSession(session: GameSession): boolean {
+  try {
+    const storage = getStorage();
+    if (!storage) {
+      return false;
+    }
+    storage.setItem(SESSION_KEY, JSON.stringify(session));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 清掉会话，播放页回到空态。 */
+export function clearSession(): void {
+  try {
+    const storage = getStorage();
+    if (!storage) {
+      return;
+    }
+    storage.removeItem(SESSION_KEY);
+  } catch {
+    // 存储不可用时没有可清空的内容。
+  }
+}
