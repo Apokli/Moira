@@ -8,26 +8,46 @@ import {
   describeCast,
   describeClock,
   describeRelationships,
+  describeStage,
   describeWorld,
   nameOf,
   pickProtagonist,
   playerSection,
-  previousSceneText,
   pronounOf,
   recentText,
   value,
 } from "@/lib/llm/agents/shared";
 import type { DirectorOutput, MindBeat, WriterOutput } from "@/lib/llm/agents/types";
-import { findEchoKind } from "@/lib/llm/agents/echo";
+import {
+  endsWithQuestion,
+  findEchoKind,
+  findRepeatedDecoration,
+  findRepeatedEnvironmentCoda,
+  findRepeatedNarration,
+  recentEndsWithQuestion,
+  stripRepeatedDecoration,
+  stripRepeatedEnvironmentCoda,
+  stripRepeatedNarration,
+} from "@/lib/llm/agents/echo";
 
 export const WRITER_SYSTEM_PROMPT = [
   "你是「执笔」。你只把导演摆好的场面和每个人物自己的反应缝合起来，不自创。只输出 JSON，不要 Markdown 代码块，不要解释。",
   "输出必须严格符合这个结构：",
-  '{"paragraphs":["第一段","第二段"],"hint":"一句态势 + 两三个动作方向","ending":{"reason":"…"}}',
-  "paragraphs 写 3–5 段，每段 1–400 字，中文；一律第三人称。",
-  "hint 只有一个字段，最多 90 字：先写一句主角看不到的态势（从某个人的 mood 或 silent 里取，比如「她此刻正享受着你这份崇拜」），再给两三个这一拍能做的动作方向。不是正文，不要复述正文。",
+  '{"paragraphs":["第一段","第二段"],"hint":"一句态势 + 可选方向","ending":{"reason":"…"}}',
+  "paragraphs 写 2–5 段，每段 1–400 字，中文；一律第三人称。这一拍短就写两段，不要为了凑段数补环境。",
+  "最后一段停在人物的动作、反应或一句话上；不要另起一段只写环境声、挂钟、灯光或「安静下来」来收尾。",
+  "hint 只有一个字段，最多 90 字：先写一句主角看不到的态势（从某个人的 mood 或 silent 里取，比如「她此刻正享受着你这份崇拜」），再给两三个可选方向；也可以只写态势。方向可以是看、等、换姿势、继续练或开口，不必是回答问题，也不要催玩家解释。不是正文，不要复述正文。",
   "不许新增任何人的动机：每个人做什么、说什么，只能用人物输出里已经给出的 action / line / silent / did；没给动作就写她没动，不要替她造一个动作。",
   "不替主角加动作、台词、承诺、决定、道具。玩家这一句是主角这一拍唯一做过的事；玩家写的「我」就是主角，第三人称用名字或代词，但除了这一句已经写出的内容，不给主角加第二句话、第二个动作、任何道具。你只写这一句带来的直接身体后果（被挡住、被按住、后退、抬头），以及别人和环境的反应；不要写主角主动的抬手、转身、抬眼、垂手、攥拳、蜷手指这类新动作。玩家没说要走，就不要让他离场；玩家没答应，就不要替他答应；玩家没拿的东西，不要塞到他手里。",
+  "从【上一拍结束时的可见状态】接着写：玩家上一拍已经起身、离开长凳、把哑铃放回架，这一拍就仍在他最后所在的位置，不许又躺回长凳；已经放回架上的器械，不许无动作地出现在谁手里。",
+  "玩家这一句只有对白时，主角不移动、不换姿势、不碰道具；只写他说话带来的反应。玩家说的话已经显示在输入里，正文不要再用引号照抄一遍，直接写这句话带来的反应。",
+  "道具易手只能来自玩家这一句或人物输出里的 action / did；没有写拿、递、放，就保持上一拍的位置。",
+  "每个人物的 action 是这一拍已经做完的事，不要写成准备做；也不要让她把上一拍已经做完的动作换个说法再做一遍。",
+  "人物给了 line 就把这句话原样放进正文，用「」括起来（可以加「她说」）；不要只写「她问了一句」「她把话递过来」却不写内容。line 为空时才用动作或沉默代替。",
+  "不要每拍都用追问收尾，也不要让两个人物同时向玩家要答案；问题可以偶尔出现，同一拍最多一个人问。玩家连续两拍都在夸时，不要让他再被要求上凳、再试一次或解释；第二拍可以只停在受用、沉默或换个动作上。",
+  "先把对面这一拍的反应走完：该看的看、该沉默的沉默、该换姿势的换姿势，不要每个人都说完一句就停下来等玩家；只有场上确实把话或动作递到玩家手里时，才让这一拍停住。",
+  "环境细节不要重复最近几场已经写过的（吹风机、拖把、水声、顶灯电流、器械声、远处人声）；这几场已经用过同一件东西，这一拍就不要再写它，宁可整拍不写环境。需要环境时只挑一个新的具体细节，最多一句。",
+  "不要整句、整段复述最近几场的叙述；真正的回扣最多一句短语。",
   "如果某个人物的 action / line 和玩家这一句冲突，以玩家这一句为准：删掉那个人物的动作或台词，只保留她的 mood / silent。",
   "不复读玩家原话，也不要用这些变体：「这两个字」「这个词」「把这一个词」「一个字一个字地」「她把这句话重复了一遍」「她复述道」。直接写人物的回应。",
   "不复述 memory：不要在正文里写「她记得……」「她心里有一条……」；记忆只影响语气和选择，不直接抄进正文。",
@@ -48,14 +68,6 @@ export interface WriterInput {
   director: DirectorOutput;
   thoughts: Record<string, MindBeat>;
   present: string[];
-}
-
-function lastSentence(text: string): string {
-  const sentences = text
-    .split(/(?<=[。！？!?])/)
-    .map((sentence) => sentence.trim())
-    .filter((sentence) => sentence !== "");
-  return sentences.at(-1) ?? "";
 }
 
 function thoughtLines(
@@ -87,7 +99,6 @@ function thoughtLines(
 
 export function buildWriterMessages(input: WriterInput): ChatMessage[] {
   const protagonist = pickProtagonist(input.bible);
-  const previous = previousSceneText(input.recent);
   return [
     { role: "system", content: WRITER_SYSTEM_PROMPT },
     {
@@ -107,6 +118,9 @@ export function buildWriterMessages(input: WriterInput): ChatMessage[] {
         "【导演摆好的 place / time】",
         `place：${value(input.director.place)}`,
         `time：${value(input.director.time)}`,
+        "",
+        "【上一拍结束时的可见状态（这一拍的起点）】",
+        describeStage(input.ledger.stage),
         "",
         "【导演的 clock】",
         describeClock(input.director.clock),
@@ -130,9 +144,6 @@ export function buildWriterMessages(input: WriterInput): ChatMessage[] {
           input.thoughts,
           protagonist?.id ?? null,
         ),
-        "",
-        "【上一场结尾那句】",
-        lastSentence(previous) === "" ? EMPTY : lastSentence(previous),
         "",
         "【最近三场原文（只用来保持一致，不要复述）】",
         recentText(input.recent),
@@ -281,13 +292,43 @@ export function stripProtagonistInvention(
 }
 
 const WRITER_RETRY =
-  "上一版不是合法的执笔输出。重写这一拍：给 3–5 段正文和一个不超过 90 字的 hint；不要新增人物动作，不要替主角加动作或台词。";
+  "上一版不是合法的执笔输出。重写这一拍：给 2–5 段正文和一个不超过 90 字的 hint；不要新增人物动作，不要替主角加动作或台词。";
 const WRITER_HINT_RETRY =
-  "上一版缺少 hint。保留同样的正文，补一个不超过 90 字的 hint：先一句主角看不到的态势，再给两三个动作方向。";
+  "上一版缺少 hint。保留同样的正文，补一个不超过 90 字的 hint：先一句主角看不到的态势，可再给两三个可选方向，不必催玩家回答。";
 const ECHO_RETRY =
   "上一版复读了玩家的话或用了「这两个字/这个词/把这一个词/一个字一个字地」这类转播句。重写这一段：直接回应内容，不要引用、复述或点评玩家原句。";
+const REPEAT_RETRY =
+  "上一版有整句或整段与最近几场逐字重复，尤其是环境描写和收尾句。重写这一拍：不要重复已经写过的背景句、物件和收尾句；这一拍只需要一个新的具体细节，或者干脆更短。";
+const QUESTION_RETRY =
+  "上一场已经用问题收尾，这一拍不要再用追问或要求玩家回答来收尾。让人物先接住玩家已经给出的内容：用态度、沉默、动作、换个展示或一句短话，把这一拍停在已经发生的事上。";
+const DECORATION_RETRY =
+  "最近几场反复把同一件环境物件当背景写（例如「{motif}」）。这一拍不要再写它，也不要补一段纯环境；把笔墨留给人物这一拍的动作和反应，宁可更短。";
+const CODA_RETRY =
+  "最近几拍都在用一段纯环境声响收尾（这一拍又写到「{motif}」）。这一拍不要再拿环境句收尾，也不要补纯环境段；把结尾停在人物的动作、沉默或一句话上，宁可更短。";
+const MISSING_LINE_RETRY =
+  "人物这一拍已经说出口的话（line）没有出现在正文里，只写了「她问了一句」之类。把这句话原样用「」写进正文；不要改写，也不要只写转述。";
 
-/** 执笔最多试两次；复读命中再重写一次。 */
+/** 人物给了 line，正文就必须出现这句话；只写「她问了一句」不算。 */
+export function findMissingLine(
+  paragraphs: string[],
+  thoughts: Record<string, MindBeat>,
+  present: string[],
+): string | null {
+  const text = normalizeForCompare(paragraphs.join(""));
+  for (const id of present) {
+    const line = thoughts[id]?.line.trim() ?? "";
+    if (line === "") {
+      continue;
+    }
+    const normalized = normalizeForCompare(line);
+    if (normalized.length >= 3 && !text.includes(normalized)) {
+      return line;
+    }
+  }
+  return null;
+}
+
+/** 执笔最多试两次；复读、跨回合重复、连续追问、装饰复读命中都会再重写一次。 */
 export async function runWriter(
   input: WriterInput,
 ): Promise<{ value: WriterOutput; attempts: number }> {
@@ -332,11 +373,100 @@ export async function runWriter(
       continue;
     }
     const echo = findEchoKind(input.input, value.paragraphs, input.bible);
-    if (echo === null) {
+    const repeated = findRepeatedNarration(value.paragraphs, input.recent);
+    const repeatedQuestion =
+      endsWithQuestion(value.paragraphs) &&
+      recentEndsWithQuestion(input.recent);
+    const decoration = findRepeatedDecoration(
+      value.paragraphs,
+      input.recent,
+    );
+    const coda = findRepeatedEnvironmentCoda(
+      value.paragraphs,
+      input.recent,
+      input.bible.characters.map((character) => character.name),
+    );
+    const missingLine = findMissingLine(
+      value.paragraphs,
+      input.thoughts,
+      input.present,
+    );
+    if (
+      echo === null &&
+      repeated === null &&
+      !repeatedQuestion &&
+      decoration === null &&
+      coda === null &&
+      missingLine === null
+    ) {
       return { value, attempts };
     }
     if (round < 2) {
-      extra.push(ECHO_RETRY);
+      if (echo !== null) {
+        extra.push(ECHO_RETRY);
+      }
+      if (repeated !== null) {
+        extra.push(REPEAT_RETRY);
+      }
+      if (repeatedQuestion) {
+        extra.push(QUESTION_RETRY);
+      }
+      if (decoration !== null) {
+        extra.push(DECORATION_RETRY.replace("{motif}", decoration));
+      }
+      if (coda !== null) {
+        extra.push(CODA_RETRY.replace("{motif}", coda.motif));
+      }
+      if (missingLine !== null) {
+        extra.push(MISSING_LINE_RETRY);
+      }
+      continue;
+    }
+    // 最后一次仍重复：删掉重复的长句/整段和重复的环境句，别把同一段再交给玩家。
+    if (repeated !== null) {
+      const deduped = stripRepeatedNarration(value.paragraphs, input.recent);
+      console.info(
+        `[api/turn] v2-writer-repeat kind=${repeated.kind} action=strip keep=${deduped.length}`,
+      );
+      value =
+        deduped.length === 0
+          ? fallbackWriter(input)
+          : { ...value, paragraphs: deduped };
+    }
+    if (decoration !== null) {
+      const deduped = stripRepeatedDecoration(
+        value.paragraphs,
+        input.recent,
+        input.bible.characters.map((character) => character.name),
+      );
+      console.info(
+        `[api/turn] v2-writer-decor motif=${decoration} action=strip keep=${deduped.length}`,
+      );
+      value =
+        deduped.length === 0
+          ? fallbackWriter(input)
+          : { ...value, paragraphs: deduped };
+    }
+    if (coda !== null) {
+      const deduped = stripRepeatedEnvironmentCoda(
+        value.paragraphs,
+        input.recent,
+        input.bible.characters.map((character) => character.name),
+      );
+      console.info(
+        `[api/turn] v2-writer-coda motif=${coda.motif} action=strip keep=${deduped.length}`,
+      );
+      value =
+        deduped.length === 0
+          ? fallbackWriter(input)
+          : { ...value, paragraphs: deduped };
+    }
+    if (missingLine !== null) {
+      console.info("[api/turn] v2-writer-line action=fallback");
+      value = fallbackWriter(input);
+    }
+    if (echo === null) {
+      return { value, attempts };
     }
   }
 
@@ -380,7 +510,7 @@ export function fallbackWriter(input: WriterInput): WriterOutput {
   );
   return {
     paragraphs,
-    hint: "接住对方刚才那句话，或者直接说出你想要什么。",
+    hint: "对方刚给了反应。你可以看她的态度，也可以换个动作或开口。",
     ending: null,
   };
 }

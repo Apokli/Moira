@@ -7,7 +7,10 @@ import os from "node:os";
 import path from "node:path";
 
 import { generateTurnV2 } from "../../../lib/llm/agents/turn";
-import { findEchoKind } from "../../../lib/llm/agents/echo";
+import {
+  findEchoKind,
+  findRepeatedNarration,
+} from "../../../lib/llm/agents/echo";
 import {
   cloneLedgerV2,
   parseLedgerV2,
@@ -53,10 +56,12 @@ interface TurnRecordV2 {
   >;
   minds: Record<string, Mind>;
   present: string[];
+  stage: string[];
   recap: string[];
   clock: Array<{ when: string; what: string }>;
   failures: Array<{ id: string; reason: string }>;
   echo: "meta" | "quote" | null;
+  repeat: "paragraph" | "sentence" | null;
 }
 
 const ENV_FILE = "C:/Users/banha/.secrets/moira-llm.env";
@@ -129,6 +134,7 @@ function initialLedgerV2(bible: WorldBible): LedgerV2 {
     present: bible.characters
       .map((character) => character.id)
       .slice(0, 8),
+    stage: [],
     recap: [],
     clock: [],
     minds: {},
@@ -249,10 +255,12 @@ async function main(): Promise<void> {
       ),
       minds: ledger.minds,
       present: ledger.present,
+      stage: ledger.stage,
       recap: ledger.recap,
       clock: ledger.clock,
       failures: result.failures,
       echo: findEchoKind(input, result.paragraphs, bible),
+      repeat: findRepeatedNarration(result.paragraphs, recent)?.kind ?? null,
     };
 
     recent.push(result.paragraphs);
@@ -270,7 +278,7 @@ async function main(): Promise<void> {
     fs.appendFileSync(outFile, `${JSON.stringify(record)}\n`, "utf8");
 
     console.log(
-      `[v2] turn ${turn}/${turns} ${(ms / 1000).toFixed(1)}s tokens=${record.tokens.prompt}+${record.tokens.completion} calls=${record.tokens.calls} failures=${result.failures.length} echo=${record.echo ?? "无"}`,
+      `[v2] turn ${turn}/${turns} ${(ms / 1000).toFixed(1)}s tokens=${record.tokens.prompt}+${record.tokens.completion} calls=${record.tokens.calls} failures=${result.failures.length} echo=${record.echo ?? "无"} repeat=${record.repeat ?? "无"}`,
     );
   }
 

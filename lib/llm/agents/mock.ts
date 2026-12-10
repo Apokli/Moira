@@ -22,6 +22,7 @@ export function buildMockOpeningV2(bible: WorldBible): {
       time: legacy.ledger.time,
       clockMinutes: 0,
       present: legacy.ledger.cast.map((member) => member.id),
+      stage: [],
       recap: [],
       clock: [],
       minds: {},

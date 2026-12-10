@@ -1,4 +1,4 @@
-import type { LedgerV2, Mind } from "@/lib/session";
+import { SESSION_LIMITS, type LedgerV2, type Mind } from "@/lib/session";
 import type { WorldBible } from "@/lib/world";
 import { resolveProvider, type ProviderName } from "@/lib/llm/provider";
 import {
@@ -100,6 +100,88 @@ function toWriterInput(
   };
 }
 
+const QUOTED_PLAYER = /「[^」]*」|“[^”]*”|『[^』]*』|‘[^’]*’/g;
+/** 玩家写了身体动作、移动，才更新「位置」；只说话就沿用上一拍。 */
+const PLAYER_POSE_SIGNAL =
+  /我[^。！？!?]{0,18}(?:起身|站起来|站起|站到|站在|站直|站回|坐着|坐下|坐上|坐回|躺在|躺回|趴|蹲下|蹲|跪|靠在|靠到|靠回|走到|走向|走回|跑|退回|退开|退到|上前|往前|挪到|移到|凑近|转身|回头|弯腰|直起身|回到|来到|上楼|下楼|进屋|出门|离开|换了个姿势)/;
+/** 玩家写了拿放递接，才更新「道具」；没有写就不改道具归属。 */
+const PLAYER_PROP_SIGNAL =
+  /我[^。！？!?]{0,18}(?:伸手|抬手|抬起|举起|拿|拎|提起|提着|放回|放在|放下|搁下|摆回|挂回|递给|还给|接过|接住|抱住|扛起|搬起|捡起|抓起|推开|拉住|扶住|松手|穿上|脱下|搭|挂)/;
+
+function clipStage(text: string): string {
+  return text
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, SESSION_LIMITS.stageEntry);
+}
+
+/**
+ * 这一拍结束时的可见事实：玩家最后写明的姿态和道具归属，以及每个人物
+ * 这一拍真正做完、观众看得见的变化。只说话时沿用上一拍，不把对白记成动作。
+ */
+export function buildStage(
+  input: TurnInputV2,
+  director: DirectorOutput,
+  thoughts: Record<string, MindBeat>,
+): string[] {
+  const protagonist = pickProtagonist(input.bible);
+  const previous = input.ledger.stage;
+  const factOf = (prefix: string): string | undefined =>
+    previous.find((item) => item.startsWith(prefix));
+
+  const stage: string[] = [];
+  const narration = input.input.replace(QUOTED_PLAYER, "").trim();
+  const cleaned = clipStage(
+    narration
+      .replace(/[说问答道喊][：:，,]?\s*$/, "")
+      .replace(/[\s：:，,。！？!?]+$/, "")
+      .trim(),
+  );
+  const poseChanged = cleaned !== "" && PLAYER_POSE_SIGNAL.test(narration);
+  const propChanged = cleaned !== "" && PLAYER_PROP_SIGNAL.test(narration);
+  const position = poseChanged
+    ? `玩家位置：${cleaned}`
+    : factOf("玩家位置：") ?? factOf("玩家：");
+  const props = propChanged
+    ? `玩家道具：${cleaned}`
+    : factOf("玩家道具：");
+  if (position !== undefined) {
+    stage.push(position);
+  }
+  if (props !== undefined && props !== position) {
+    stage.push(props);
+  }
+
+  for (const id of director.present) {
+    if (id === protagonist?.id) {
+      continue;
+    }
+    if (stage.length >= SESSION_LIMITS.stage) {
+      break;
+    }
+    const character = input.bible.characters.find((item) => item.id === id);
+    if (character === undefined) {
+      continue;
+    }
+    const thought = thoughts[id];
+    const where = thought?.memory.whereabouts.trim() ?? "";
+    const did = thought?.did.trim() || thought?.action.trim() || "";
+    let fact = "";
+    if (where !== "" && did !== "" && !where.includes(did) && !did.includes(where)) {
+      fact = `${where}；${did}`;
+    } else {
+      fact = did || where;
+    }
+    const carried = factOf(`${character.name}：`);
+    const text = clipStage(fact !== "" ? `${character.name}：${fact}` : carried ?? "");
+    if (text !== "" && !stage.includes(text)) {
+      stage.push(text);
+    }
+  }
+
+  return stage.slice(0, SESSION_LIMITS.stage);
+}
+
 function buildNextLedger(
   input: TurnInputV2,
   director: DirectorOutput,
@@ -115,6 +197,7 @@ function buildNextLedger(
     time: director.time.trim() === "" ? input.ledger.time : director.time,
     clockMinutes: input.ledger.clockMinutes,
     present: director.present,
+    stage: buildStage(input, director, thoughts),
     recap: buildRecap(writer.paragraphs),
     clock: director.clock.slice(0, 3),
     minds,

@@ -4,16 +4,39 @@
  * hint 不超过 90 字、正文没有复读变体。
  */
 import { generateOpening } from "../../../lib/llm/generate";
-import { generateTurnV2 } from "../../../lib/llm/agents/turn";
+import { buildStage, generateTurnV2 } from "../../../lib/llm/agents/turn";
+import {
+  buildWriterMessages,
+  findMissingLine,
+} from "../../../lib/llm/agents/writer";
 import { parseCharacterOutput } from "../../../lib/llm/agents/character";
-import { findEchoKind } from "../../../lib/llm/agents/echo";
+import {
+  buildDirectorMessages,
+  DIRECTOR_SYSTEM_PROMPT,
+} from "../../../lib/llm/agents/director";
+import {
+  endsWithQuestion,
+  findEchoKind,
+  findRepeatedDecoration,
+  findRepeatedEnvironmentCoda,
+  findRepeatedNarration,
+  recentEndsWithQuestion,
+  stripRepeatedDecoration,
+  stripRepeatedEnvironmentCoda,
+  stripRepeatedNarration,
+} from "../../../lib/llm/agents/echo";
 import {
   cloneLedgerV2,
   emptyLedgerV2,
+  parseLedgerV2,
   parseSession,
   type GameSession,
   type LedgerV2,
 } from "../../../lib/session";
+import type {
+  DirectorOutput,
+  MindBeat,
+} from "../../../lib/llm/agents/types";
 import { parseWorldBible, type WorldBible } from "../../../lib/world";
 
 process.env.MOIRA_LLM = "mock";
@@ -92,7 +115,12 @@ async function main(): Promise<void> {
     fail(`开场 clockMinutes 应为 0，实际 ${ledger.clockMinutes}`);
   }
 
-  const inputs = ["我把外套搭在椅背上：「你先说。」", "我往前半步：「名单在哪？」", "我没接话，只看着她。"];
+  const inputs = [
+    "我把外套搭在椅背上：「你先说。」",
+    "我往前半步：「名单在哪？」",
+    "我没接话，只看着她。",
+    "你好强啊",
+  ];
   let sessionScenes: GameSession["scenes"] = [
     { id: "opening", paragraphs: opening.paragraphs, ledger: cloneLedgerV2(ledger) },
   ];
@@ -123,6 +151,41 @@ async function main(): Promise<void> {
     }
     if (result.ledger.clock.length > 3) {
       fail(`第 ${turn} 回合 clock 超过 3 条`);
+    }
+    if (!Array.isArray(result.ledger.stage)) {
+      fail(`第 ${turn} 回合 stage 不是数组`);
+    }
+    if (result.ledger.stage.length > 8) {
+      fail(`第 ${turn} 回合 stage 超过 8 条`);
+    }
+    for (const entry of result.ledger.stage) {
+      if (entry.length > 90) {
+        fail(`第 ${turn} 回合 stage 条目超过 90 字`);
+      }
+    }
+    const playerFacts = result.ledger.stage.filter((entry) =>
+      entry.startsWith("玩家"),
+    );
+    if (turn === 1 && !playerFacts.some((entry) => entry.includes("外套"))) {
+      fail(`第 ${turn} 回合没有记住玩家搭外套`);
+    }
+    if (turn === 2 && !playerFacts.some((entry) => entry.includes("往前半步"))) {
+      fail(`第 ${turn} 回合没有更新玩家位置`);
+    }
+    if (
+      turn >= 3 &&
+      !playerFacts.some((entry) => entry.includes("往前半步"))
+    ) {
+      fail(`第 ${turn} 回合只有对白时没有沿用玩家位置`);
+    }
+    if (
+      turn >= 3 &&
+      !playerFacts.some((entry) => entry.includes("外套"))
+    ) {
+      fail(`第 ${turn} 回合没有沿用玩家放下的道具`);
+    }
+    if (result.ledger.stage.some((entry) => entry.startsWith("周雾：")) !== true) {
+      fail(`第 ${turn} 回合没有记住周雾的可见状态`);
     }
     if (result.ledger.minds.n1 === undefined) {
       fail(`第 ${turn} 回合 n1 没有记忆`);
@@ -256,6 +319,323 @@ async function main(): Promise<void> {
     if (!threw) {
       fail(`人物输出校验漏掉了：${item.label}`);
     }
+  }
+
+  // 玩家只说话时沿用上一拍的位置；写了新动作才更新。
+  const stageLedger = cloneLedgerV2(emptyLedgerV2());
+  stageLedger.present = ["p1", "n1"];
+  stageLedger.stage = [
+    "玩家位置：我站在长凳旁",
+    "玩家道具：我把12公斤哑铃放回架上",
+    "周雾：把杠铃放回架",
+  ];
+  const stageDirector: DirectorOutput = {
+    present: ["p1", "n1"],
+    place: "",
+    time: "",
+    cue: [],
+    clock: [],
+    offstage: [],
+  };
+  const stageThoughts: Record<string, MindBeat> = {
+    n1: {
+      mood: "",
+      want: "",
+      action: "",
+      line: "",
+      silent: "",
+      did: "",
+      memory: {
+        mood: "",
+        view: [],
+        knows: [],
+        owes: [],
+        state: [],
+        wanted: [],
+        whereabouts: "站在长凳旁，杠铃已归位",
+        lastSeen: 0,
+      },
+    },
+  };
+  const carried = buildStage(
+    { bible, ledger: stageLedger, recent: [], input: "你好强啊" },
+    stageDirector,
+    stageThoughts,
+  );
+  if (!carried.includes("玩家位置：我站在长凳旁")) {
+    fail("只有对白时没有沿用玩家上一拍的姿态");
+  }
+  if (!carried.some((entry) => entry.includes("12公斤哑铃"))) {
+    fail("只有对白时没有沿用玩家的道具状态");
+  }
+  if (!carried.some((entry) => entry.includes("杠铃已归位"))) {
+    fail("没有把人物这一拍的可见状态写进 stage");
+  }
+  const moved = buildStage(
+    {
+      bible,
+      ledger: stageLedger,
+      recent: [],
+      input: "我起身把12公斤哑铃放回架上，站在旁边看。",
+    },
+    stageDirector,
+    stageThoughts,
+  );
+  if (
+    !moved.some(
+      (entry) => entry.startsWith("玩家") && entry.includes("放回架"),
+    )
+  ) {
+    fail("玩家写了新动作，stage 没有更新");
+  }
+
+  // 输入契约：上一拍正文只出现一次，不再用逐字收尾句当锚点。
+  const ambientScene = [
+    "周雾把杠铃放回架，退开半步。",
+    "长凳上的人还坐着，呼吸慢下来。",
+    "楼道那头的水声又响起来，隔着墙，一阵一阵的。",
+  ];
+  const ambientTail = ambientScene[2]!;
+  const writerContext = buildWriterMessages({
+    bible,
+    ledger: stageLedger,
+    recent: [ambientScene],
+    input: "你歇会儿。",
+    advance: false,
+    director: stageDirector,
+    thoughts: stageThoughts,
+    present: ["p1", "n1"],
+  })[1]?.content;
+  if (typeof writerContext !== "string") {
+    fail("执笔上下文不是字符串");
+  }
+  const writerTailCount = writerContext.split(ambientTail).length - 1;
+  if (writerTailCount !== 1) {
+    fail(`执笔上下文重复注入了上一拍收尾句（${writerTailCount} 次）`);
+  }
+  if (writerContext.includes("上一场停在哪")) {
+    fail("执笔上下文仍有逐字收尾锚点");
+  }
+  if (!writerContext.includes("玩家位置：我站在长凳旁")) {
+    fail("执笔上下文丢了玩家位置");
+  }
+  if (!writerContext.includes("我把12公斤哑铃放回架上")) {
+    fail("执笔上下文丢了玩家道具状态");
+  }
+  const directorContext = buildDirectorMessages({
+    bible,
+    ledger: stageLedger,
+    recent: [ambientScene],
+    input: "你歇会儿。",
+    advance: false,
+  })[1]?.content;
+  if (typeof directorContext !== "string") {
+    fail("导演上下文不是字符串");
+  }
+  const directorTailCount = directorContext.split(ambientTail).length - 1;
+  if (directorTailCount !== 1) {
+    fail(`导演上下文重复注入了上一拍收尾句（${directorTailCount} 次）`);
+  }
+  if (
+    directorContext.includes("【上回说到】") ||
+    directorContext.includes("【上一场正文】")
+  ) {
+    fail("导演上下文仍有重复的正文块");
+  }
+  if (!DIRECTOR_SYSTEM_PROMPT.includes("新出现的外部条件")) {
+    fail("导演 cue 没有只收这一拍的新条件");
+  }
+  if (DIRECTOR_SYSTEM_PROMPT.includes("正在被什么打扰")) {
+    fail("导演 cue 仍在要求重复上一拍的背景");
+  }
+  // 判重只作回归断言：同样的收尾句再出现，必须能被独立认出。
+  if (
+    findRepeatedNarration([ambientTail], [ambientScene])?.kind !== "sentence"
+  ) {
+    fail("收尾句复读没有被回归判重认出");
+  }
+
+  // 人物给了台词，正文必须真的写出来；只写「她问了一句」要拦下重写。
+  const lineThoughts: Record<string, MindBeat> = {
+    n1: { ...stageThoughts["n1"]!, line: "你来了，坐吧。" },
+  };
+  if (
+    findMissingLine(["张鹤天站着没动。"], lineThoughts, ["n1"]) !== "你来了，坐吧。"
+  ) {
+    fail("没有发现被漏掉的人物台词");
+  }
+  if (
+    findMissingLine(["张鹤天站着没动，「你来了，坐吧。」"], lineThoughts, ["n1"]) !==
+    null
+  ) {
+    fail("已经写出的台词被误判成漏掉");
+  }
+
+  // 跨回合逐字重复：标点/空白变体也要抓到；短句不算。
+  const previousScene = [
+    ["走廊尽头的吹风机嗡嗡响着，远处有人在挑盘子，铁器偶尔轻碰一下。"],
+  ];
+  const repeated = findRepeatedNarration(
+    ["走廊尽头的吹风机嗡嗡响着， 远处有人在挑盘子；铁器偶尔轻碰一下。"],
+    previousScene,
+  );
+  if (repeated?.kind !== "paragraph") {
+    fail("没有抓到跨回合逐字重复的环境段");
+  }
+  if (findRepeatedNarration(["他站在门口。"], [["他站在门口。"]]) !== null) {
+    fail("短句被误判成逐字重复");
+  }
+  // 长句只改一个虚词，也算复读；否则模型会「换个也字再抄一遍」。
+  const nearRepeat = findRepeatedNarration(
+    [
+      "张鹤天把杠铃收回胸口，停了一停，像把这句话一并压进胸口的重量里。",
+    ],
+    [
+      [
+        "夸的话落在器械区里，没有马上被接住。张鹤天把杠铃收回胸口，停了一停，像把这句话也一并压进胸口的重量里。",
+      ],
+    ],
+  );
+  if (nearRepeat?.kind !== "sentence") {
+    fail("长句近逐字重复没有被抓到");
+  }
+  if (
+    findRepeatedNarration(
+      ["她把手放回膝上。"],
+      [["她把水杯放回桌上。"]],
+    ) !== null
+  ) {
+    fail("普通短动作被误判成近重复");
+  }
+  const stripped = stripRepeatedNarration(
+    [
+      "走廊尽头的吹风机嗡嗡响着，远处有人在挑盘子，铁器偶尔轻碰一下。",
+      "她把毛巾搭回架子上。",
+    ],
+    previousScene,
+  );
+  if (stripped.length !== 1 || !stripped[0]?.includes("毛巾")) {
+    fail("重复段没有被安全删掉");
+  }
+  if (!recentEndsWithQuestion([["她问：「哪儿强？」"]])) {
+    fail("没有认出上一场用问题收尾");
+  }
+  if (endsWithQuestion(["她看着他。"])) {
+    fail("陈述句被认成问题");
+  }
+
+  // 装饰复读：同一件环境物件连续几场都写，就算逐字不同也要拦。
+  const mopScenes = [
+    ["楼道那头的拖把推过地面，水声断了一下。"],
+    ["拖把停了一瞬，水声又续上。"],
+  ];
+  if (
+    findRepeatedDecoration(
+      ["楼道那头的拖把又推了一遍，水声断了一下。"],
+      mopScenes,
+    ) !== "拖把"
+  ) {
+    fail("没有认出反复出现的环境物件");
+  }
+  if (
+    findRepeatedDecoration(
+      ["她把拖把靠在墙角。"],
+      [["拖把靠墙。"], ["拖把还湿着。"]],
+    ) !== null
+  ) {
+    fail("带人物动作的句子被误判成环境复读");
+  }
+  const decorStripped = stripRepeatedDecoration(
+    ["楼道那头的拖把又推了一遍，水声断了一下。她把毛巾搭回架上。"],
+    mopScenes,
+    ["周雾"],
+  );
+  if (
+    decorStripped.length !== 1 ||
+    decorStripped[0]?.includes("拖把") === true ||
+    decorStripped[0]?.includes("毛巾") !== true
+  ) {
+    fail("重复的环境句没有被安全删掉");
+  }
+  const decorKept = stripRepeatedDecoration(
+    ["张鹤天把拖把拎起来，靠回墙角。"],
+    mopScenes,
+    ["张鹤天"],
+  );
+  if (decorKept[0]?.includes("拖把") !== true) {
+    fail("带人物动作的句子被误删");
+  }
+  if (
+    stripRepeatedDecoration(
+      ["楼道那头的拖把又推了一遍，水声断了一下。"],
+      mopScenes,
+      ["周雾"],
+    ).length !== 0
+  ) {
+    fail("纯环境复读段没有被整段删掉");
+  }
+
+  // 连续用纯环境声响收尾，就算换了说法也算装饰复读；换景不算。
+  const bucketScenes = [
+    ["门外的水桶又磕了一下门框，声音隔着走廊传进来，很快就散了。"],
+    ["走廊那头的水桶又闷闷响了一声，很快又静下去，器械区只剩两个人的动静。"],
+  ];
+  const coda = findRepeatedEnvironmentCoda(
+    ["器械区静下来，走廊尽头拖把和水桶的响动隔一会儿浮上来一点，很快又沉回去。"],
+    bucketScenes,
+    ["张鹤天"],
+  );
+  if (coda === null) {
+    fail("没有认出反复用环境声响收尾");
+  }
+  if (
+    findRepeatedEnvironmentCoda(
+      ["她站在凳后没再动，目光落回架上的杠铃。"],
+      bucketScenes,
+      ["张鹤天"],
+    ) !== null
+  ) {
+    fail("人物收尾被误判成环境复读");
+  }
+  const codaStripped = stripRepeatedEnvironmentCoda(
+    [
+      "她站在凳后没再动。器械区静下来，走廊尽头拖把和水桶的响动隔一会儿浮上来一点，很快又沉回去。",
+    ],
+    bucketScenes,
+    ["张鹤天"],
+  );
+  if (
+    codaStripped.length !== 1 ||
+    codaStripped[0]?.includes("水桶") === true ||
+    codaStripped[0]?.includes("她站在凳后") !== true
+  ) {
+    fail("重复的环境收尾句没有被安全删掉");
+  }
+  if (
+    findRepeatedEnvironmentCoda(
+      ["夜里起了风，街对面的招牌被吹得直响。"],
+      [["楼道尽头的窗户没关严，风从缝里钻进来。"]],
+      [],
+    ) !== null
+  ) {
+    fail("正常换景被误判成环境复读");
+  }
+
+  // 旧 v2 存档没有 stage 也要能读；坏条目按上限裁剪。
+  const rawLedger = { ...emptyLedgerV2() } as Record<string, unknown>;
+  delete rawLedger.stage;
+  if (parseLedgerV2(rawLedger, bible).stage.length !== 0) {
+    fail("缺 stage 的旧存档没有按空数组读");
+  }
+  const longStage = parseLedgerV2(
+    {
+      ...emptyLedgerV2(),
+      stage: ["长".repeat(120), "同一句", "同一句"],
+    },
+    bible,
+  );
+  if (longStage.stage[0]?.length !== 90 || longStage.stage.length !== 2) {
+    fail("stage 没有按上限裁剪或去重");
   }
 }
 

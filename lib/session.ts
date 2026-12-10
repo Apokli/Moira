@@ -66,6 +66,8 @@ export interface LedgerV2 {
   /** 从开场到现在的分钟数，整数、单调不减；time 仍是给人看的文字。 */
   clockMinutes: number;
   present: string[];
+  /** 上一拍结束时观众已经看到的姿态和道具归属；只写可见事实。 */
+  stage: string[];
   /** 上回说到，≤3 句。 */
   recap: string[];
   clock: ClockItem[];
@@ -136,6 +138,8 @@ export const SESSION_LIMITS = {
   mindState: 3,
   mindWanted: 2,
   whereabouts: 30,
+  stage: 8,
+  stageEntry: 90,
   recap: 3,
   clock: 3,
 } as const;
@@ -535,6 +539,26 @@ export function parseLedgerV2(raw: unknown, bible: WorldBible): LedgerV2 {
       ? []
       : readStringList(record.recap, "ledger.recap", SESSION_LIMITS.recap);
 
+  // 旧 v2 存档没有 stage；缺省为空，不做迁移。
+  const stage: string[] = [];
+  if (record.stage !== undefined && record.stage !== null) {
+    for (const item of asArray(record.stage, "ledger.stage")) {
+      if (stage.length >= SESSION_LIMITS.stage) {
+        break;
+      }
+      if (typeof item !== "string") {
+        continue;
+      }
+      const text = item
+        .trim()
+        .replace(/\s+/g, " ")
+        .slice(0, SESSION_LIMITS.stageEntry);
+      if (text !== "" && !stage.includes(text)) {
+        stage.push(text);
+      }
+    }
+  }
+
   const clock: ClockItem[] = [];
   const rawClock =
     record.clock === undefined ? [] : asArray(record.clock, "ledger.clock");
@@ -577,6 +601,7 @@ export function parseLedgerV2(raw: unknown, bible: WorldBible): LedgerV2 {
     time: readString(record.time ?? "", "ledger.time", { allowEmpty: true }),
     clockMinutes: readClockMinutes(record.clockMinutes),
     present,
+    stage,
     recap,
     clock,
     minds,
@@ -596,6 +621,7 @@ export function parseOpeningLedgerV2(raw: unknown, bible: WorldBible): LedgerV2 
             .map((character) => character.id)
             .slice(0, SESSION_LIMITS.cast)
         : legacy.cast.map((member) => member.id),
+    stage: [],
     recap: [],
     clock: [],
     minds: {},
@@ -1248,6 +1274,7 @@ export function emptyLedgerV2(): LedgerV2 {
     time: "",
     clockMinutes: 0,
     present: [],
+    stage: [],
     recap: [],
     clock: [],
     minds: {},

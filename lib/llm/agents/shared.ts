@@ -181,6 +181,14 @@ export function describeClock(clock: ClockItem[]): string {
     .join("\n");
 }
 
+/** 上一拍结束时的可见状态；给导演、人物、执笔共用，不包含任何人的心理。 */
+export function describeStage(stage: string[]): string {
+  if (stage.length === 0) {
+    return EMPTY;
+  }
+  return stage.map((item) => `- ${item.trim()}`).join("\n");
+}
+
 export function recentText(recent: string[][]): string {
   if (recent.length === 0) {
     return RECENT_EMPTY;
