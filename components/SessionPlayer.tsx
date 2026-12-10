@@ -11,14 +11,14 @@ import {
 
 import {
   SESSION_LIMITS,
-  cloneLedger,
-  expireStaleOpen,
+  cloneLedgerV2,
   lastScenes,
-  parseLedger,
+  parseLedgerV2,
   parseParagraphs,
   parseSession,
   saveSession,
   truncateHint,
+  type BeatThought,
   type GameSession,
   type SessionScene,
 } from "@/lib/session";
@@ -66,13 +66,17 @@ export default function SessionPlayer({
   const [session, setSession] = useState(initialSession);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [phase, setPhase] = useState<string | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [focusTick, setFocusTick] = useState(0);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
   const shouldScroll = useRef(false);
 
-  const finished = session.ended || session.ledger.turn >= SESSION_LIMITS.turns;
+  const finished =
+    session.ended || session.scenes.length - 1 >= SESSION_LIMITS.turns;
   const title =
     session.bible.world.name.trim() !== ""
       ? session.bible.world.name.trim()
@@ -101,6 +105,26 @@ export default function SessionPlayer({
     element.setSelectionRange(end, end);
   }, [focusTick]);
 
+  // 只读抽屉：打开时锁 body 滚动、先把焦点放到关闭按钮，Esc 关闭。
+  useEffect(() => {
+    if (!drawerOpen) {
+      return;
+    }
+    drawerCloseRef.current?.focus();
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    function handleKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") {
+        setDrawerOpen(false);
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [drawerOpen]);
+
   /** 这一场能不能撤回：需要它自己的结束快照；旧会话只有最后一场有。 */
   function canWithdraw(index: number): boolean {
     return index >= 1 && session.scenes[index]?.ledger !== undefined;
@@ -126,9 +150,8 @@ export default function SessionPlayer({
       index === 1
         ? session.initialLedger
         : session.scenes[index - 1]?.ledger;
-    // 旧会话没有更早的快照，只能退到唯一确定的初始态。
-    const nextLedger = cloneLedger(restore ?? session.initialLedger);
-    nextLedger.turn = index - 1;
+    // 没有更早的快照时退到唯一确定的初始态。
+    const nextLedger = cloneLedgerV2(restore ?? session.initialLedger);
 
     const nextSession: GameSession = {
       ...session,
@@ -165,6 +188,9 @@ export default function SessionPlayer({
 
     setSending(true);
     setError(null);
+    setPhase("在摆场");
+    const mindTimer = window.setTimeout(() => setPhase("她们在想"), 3200);
+    const writerTimer = window.setTimeout(() => setPhase("在写"), 8000);
 
     try {
       const response = await fetch("/api/turn", {
@@ -207,10 +233,7 @@ export default function SessionPlayer({
       }
 
       const paragraphs = parseParagraphs(record?.paragraphs);
-      const ledger = expireStaleOpen(
-        parseLedger(record?.ledger, session.bible),
-        session.scenes,
-      );
+      const ledger = parseLedgerV2(record?.ledger, session.bible);
       const endingText =
         typeof record?.ending === "string" && record.ending.trim() !== ""
           ? record.ending.trim()
@@ -218,6 +241,12 @@ export default function SessionPlayer({
       const rawHint =
         typeof record?.hint === "string" ? record.hint.trim() : "";
       const hintText = rawHint === "" ? undefined : truncateHint(rawHint);
+      const thoughts =
+        typeof record?.thoughts === "object" &&
+        record.thoughts !== null &&
+        !Array.isArray(record.thoughts)
+          ? (record.thoughts as Record<string, BeatThought>)
+          : undefined;
 
       const nextSession: GameSession = {
         ...session,
@@ -225,10 +254,11 @@ export default function SessionPlayer({
         scenes: [
           ...session.scenes,
           {
-            id: `turn-${ledger.turn}`,
+            id: `turn-${session.scenes.length}`,
             paragraphs,
-            ledger: cloneLedger(ledger),
+            ledger: cloneLedgerV2(ledger),
             ...(hintText === undefined ? {} : { hint: hintText }),
+            ...(thoughts === undefined ? {} : { thoughts }),
             ...(advance ? { action: "", advance: true } : { action: text }),
           },
         ],
@@ -257,6 +287,9 @@ export default function SessionPlayer({
           : "网络中断，这一回合没写成，再试一次。",
       );
     } finally {
+      window.clearTimeout(mindTimer);
+      window.clearTimeout(writerTimer);
+      setPhase(null);
       setSending(false);
     }
   }
@@ -285,14 +318,30 @@ export default function SessionPlayer({
     void submit();
   }
 
+  const latestScene = session.scenes[session.scenes.length - 1];
+  const protagonistId = session.bible.characters[0]?.id ?? null;
+  const presentIds =
+    session.ledger.present.length > 0
+      ? session.ledger.present
+      : session.bible.characters.map((character) => character.id);
+
   return (
     <main className="flex min-h-dvh w-full justify-center px-5 pt-6 pb-48 sm:pt-20 sm:pb-44">
       <article className="w-full max-w-[32em]">
-        <header className="mb-10">
-          <h1 className="font-serif text-[1.3rem] leading-snug font-semibold tracking-wide text-ink">
-            {title}
-          </h1>
-          <div className="mt-4 h-px w-10 bg-line" aria-hidden="true" />
+        <header className="mb-10 flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="font-serif text-[1.3rem] leading-snug font-semibold tracking-wide text-ink">
+              {title}
+            </h1>
+            <div className="mt-4 h-px w-10 bg-line" aria-hidden="true" />
+          </div>
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            className="flex min-h-[44px] shrink-0 items-center justify-center rounded-md border border-line px-3 text-xs text-muted transition-colors hover:border-accent/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+          >
+            他们在想什么
+          </button>
         </header>
 
         {notice ? (
@@ -396,6 +445,15 @@ export default function SessionPlayer({
             onSubmit={handleSubmit}
             className="mx-auto w-full max-w-[32em] px-5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
           >
+            {sending ? (
+              <p
+                aria-live="polite"
+                className="mb-2 text-sm leading-relaxed text-muted"
+              >
+                正在：{phase ?? "在写"}…
+              </p>
+            ) : null}
+
             {error ? (
               <p
                 role="alert"
@@ -441,12 +499,129 @@ export default function SessionPlayer({
                 disabled={sending || input.trim() === ""}
                 className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-accent/70 bg-accent/10 px-5 text-sm text-accent transition-colors hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {sending ? "正在写…" : "继续"}
+                {sending ? phase ?? "在写" : "继续"}
               </button>
             </div>
           </form>
         </div>
       )}
+
+      {drawerOpen ? (
+        <div
+          aria-hidden="true"
+          onClick={() => setDrawerOpen(false)}
+          className="fixed inset-0 z-30 bg-black/50"
+        />
+      ) : null}
+
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="mind-drawer-title"
+        aria-hidden={!drawerOpen}
+        inert={!drawerOpen}
+        className={`fixed inset-y-0 right-0 z-40 flex w-80 max-w-[calc(100vw-3rem)] flex-col border-l border-line bg-canvas shadow-2xl transition-transform duration-200 ease-out ${
+          drawerOpen ? "translate-x-0" : "translate-x-full"
+        }`}
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
+          <div className="min-w-0">
+            <h2
+              id="mind-drawer-title"
+              className="font-serif text-base text-ink"
+            >
+              他们在想什么
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-muted">
+              只读。每个人的记忆只由她自己的那一次调用写。
+            </p>
+          </div>
+          <button
+            ref={drawerCloseRef}
+            type="button"
+            onClick={() => setDrawerOpen(false)}
+            aria-label="关闭他们在想什么"
+            className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-md border border-line px-3 text-sm text-muted transition-colors hover:border-accent/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+          >
+            关闭
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-4 py-3">
+          {presentIds.length === 0 ? (
+            <p className="text-sm text-muted">这一拍场上没有人。</p>
+          ) : (
+            <ul className="space-y-5">
+              {presentIds.map((id) => {
+                const character = session.bible.characters.find(
+                  (item) => item.id === id,
+                );
+                if (character === undefined) {
+                  return null;
+                }
+                const thought = latestScene?.thoughts?.[id];
+                const mind = session.ledger.minds[id];
+                const isYou = id === protagonistId;
+                const sections: Array<[string, string[]]> = [
+                  ["她怎么看主角", mind?.view ?? []],
+                  ["她记着的承诺/债/信息", mind?.remembers ?? []],
+                  ["她自己的处境", mind?.state ?? []],
+                  ["她下一步想要什么", mind?.wanted ?? []],
+                ];
+                return (
+                  <li
+                    key={id}
+                    className="rounded-md border border-line bg-surface/40 px-3 py-3"
+                  >
+                    <p className="text-sm font-medium text-ink">
+                      {character.name}
+                      {isYou ? (
+                        <span className="ml-2 text-xs font-normal text-accent">
+                          你控制的角色
+                        </span>
+                      ) : null}
+                    </p>
+                    {isYou ? (
+                      <p className="mt-2 text-xs leading-relaxed text-muted">
+                        这一拍由你决定；这里不替你想。
+                      </p>
+                    ) : (
+                      <>
+                        <p className="mt-2 text-sm leading-relaxed text-ink">
+                          <span className="text-muted">心情：</span>
+                          {thought?.mood.trim() ? thought.mood : "（这一拍没有留下）"}
+                        </p>
+                        <p className="mt-1 text-sm leading-relaxed text-ink">
+                          <span className="text-muted">想要：</span>
+                          {thought?.want.trim() ? thought.want : "（这一拍没有留下）"}
+                        </p>
+                        <div className="mt-3 space-y-2 border-t border-line pt-2">
+                          {sections.map(([label, items]) => (
+                            <div key={label}>
+                              <p className="text-xs text-muted">{label}</p>
+                              {items.length === 0 ? (
+                                <p className="text-xs leading-relaxed text-muted">
+                                  （还没有）
+                                </p>
+                              ) : (
+                                <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-xs leading-relaxed text-ink">
+                                  {items.map((item) => (
+                                    <li key={item}>{item}</li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </aside>
     </main>
   );
 }

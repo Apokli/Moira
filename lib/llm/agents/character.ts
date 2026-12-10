@@ -1,0 +1,248 @@
+import type { ClockItem, LedgerV2, Mind } from "@/lib/session";
+import type { Character, WorldBible } from "@/lib/world";
+import type { ChatMessage } from "@/lib/llm/prompt";
+import {
+  EMPTY,
+  RECENT_EMPTY,
+  characterFieldLines,
+  describeClock,
+  describeMind,
+  describeWorldForCharacter,
+  pronounOf,
+  recentText,
+  value,
+} from "@/lib/llm/agents/shared";
+import type { MindBeat } from "@/lib/llm/agents/types";
+import { parseMind } from "@/lib/session";
+import { runStage } from "@/lib/llm/agents/stage";
+
+export const CHARACTER_SYSTEM_PROMPT = [
+  "你只扮演一个人物。你不是导演，也不是执笔；你只写这个人自己这一拍怎么想、怎么反应。只输出 JSON，不要 Markdown 代码块，不要解释。",
+  "输出必须严格符合这个结构：",
+  '{"mood":"此刻什么心情（第一人称，一到两句）","want":"这一拍她想得到什么（一句，具体）","action":"她做了什么（可空字符串）","line":"她说了什么（可空字符串）","silent":"没说出口的（一句）","did":"这一拍造成的可见变化（可空字符串）","memory":{"view":["她怎么看主角"],"remembers":["她记着的承诺/债/信息"],"state":["她自己的处境"],"wanted":["她下一步想要什么"]}}',
+  "先有感受，再有动作；动作要从 mood 长出来。心情和动作对不上时，写她掩饰、把话咽回去、只动一下手指，不要写一件和心情无关的事。",
+  "每个动作都要有当场理由，理由必须能在最近三场里指出一句；指不出来就不做，改成看他一眼、沉默、只回半句。",
+  "别人的话先当话听：夸张、比喻、评价、挑衅是对她这个人的态度，不是行动指令。听到「你力气大得能把门拆了」，她听到的是「他怕我 / 他在捧我 / 他在试探我」，不是「拆门」。",
+  "能力是底牌，不是任务清单；用要有目的、有代价。拆门、砸墙、拧断铁器这种事，人物自己也觉得荒唐，不会因为别人一句话就去做。",
+  "允许什么都不做，但必须有反应：沉默、看他一眼、笑一声、只说半句都算；不许把话岔开当没听见。",
+  "她可以沉默、可以拒绝、可以只给半句，但这一拍结束前，读者必须看得出她对这句话是什么态度。",
+  "不要复述玩家刚说的话，也不要写「她把这两个字重复了一遍」这类转播句；直接回应内容本身。",
+  "不许写主角的动作、台词、决定，也不许替主角想。你只写你自己这个人物。",
+  "主角这一拍只做了玩家那一句里写出来的事。不要给主角补动作（点头、摇头、答应、站起来、伸手、走近），也不要写「他刚才点了头」这类没发生过的记忆；玩家没写，就当没发生。",
+  "不要写别人的心理，也不要把别人的台词替他们说了。",
+  "她的记忆只由她自己的这次调用写，整份重写：过时的删掉，新记的加上。同一件还没变的事，保留上一拍的原句，不要换个说法再写一遍；只有真的变了才改写。每条不超过 30 字。",
+  "memory 里的 view 最多 3 条、remembers 最多 5 条、state 最多 2 条、wanted 最多 2 条。不要重复同一件事，也不要每拍把同一诉求换个说法再写一遍。",
+  "不要写未成年性内容、不要写现实政治、不要写真实伤害。",
+].join("\n");
+
+export interface CharacterInput {
+  bible: WorldBible;
+  ledger: LedgerV2;
+  recent: string[][];
+  input: string;
+  character: Character;
+  protagonist: Character | null;
+  cue: string;
+  clock: ClockItem[];
+  place: string;
+  time: string;
+}
+
+export function buildCharacterMessages(
+  input: CharacterInput,
+): ChatMessage[] {
+  const { character } = input;
+  const previous = input.ledger.minds[character.id];
+  const protagonistName = input.protagonist?.name ?? "主角";
+  const pronoun = pronounOf(character);
+
+  return [
+    {
+      role: "system",
+      content: [
+        CHARACTER_SYSTEM_PROMPT,
+        "",
+        `你现在是：${character.name}（${pronoun}）。id：${character.id}。`,
+        `玩家控制的是：${protagonistName}。你只写 ${character.name} 自己，不写 ${protagonistName} 的动作、台词、决定，也不替 ${protagonistName} 想。`,
+      ].join("\n"),
+    },
+    {
+      role: "user",
+      content: [
+        `这是你（${character.name}）这一拍。只回答你自己的感受、动作、台词和记忆。`,
+        "",
+        "【世界与你有关的部分】",
+        describeWorldForCharacter(input.bible, character),
+        "",
+        "【你自己】",
+        characterFieldLines(character).join("\n"),
+        "",
+        "【你自己的记忆（上一拍留下的，整份重写）】",
+        previous === undefined ? EMPTY : describeMind(previous),
+        "",
+        "【最近三场原文】",
+        input.recent.length === 0 ? RECENT_EMPTY : recentText(input.recent),
+        "",
+        "【玩家这一句】",
+        input.input.trim() === "" ? EMPTY : input.input,
+        "",
+        "【导演给你的舞台提示】",
+        input.cue.trim() === "" ? EMPTY : input.cue,
+        "",
+        "【此刻的外部时钟】",
+        describeClock(input.clock),
+        "",
+        "【此刻的 place / time】",
+        `place：${value(input.place)}`,
+        `time：${value(input.time)}`,
+      ].join("\n"),
+    },
+  ];
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("人物输出必须是一个 JSON 对象。");
+  }
+  return value as Record<string, unknown>;
+}
+
+function asText(value: unknown, max: number): string {
+  return typeof value === "string" ? value.trim().slice(0, max) : "";
+}
+
+export function parseCharacterOutput(
+  raw: unknown,
+  character: Character,
+): MindBeat {
+  const record = asRecord(raw);
+  const mood = asText(record.mood, 200);
+  const want = asText(record.want, 120);
+  if (mood === "" || want === "") {
+    throw new Error(`${character.name} 的输出缺少 mood 或 want。`);
+  }
+  if (record.memory === undefined || record.memory === null) {
+    throw new Error(`${character.name} 的输出缺少 memory。`);
+  }
+  const memory: Mind = parseMind(
+    record.memory,
+    `characters.${character.id}.memory`,
+  );
+
+  return {
+    mood,
+    want,
+    action: asText(record.action, 300),
+    line: asText(record.line, 300),
+    silent: asText(record.silent, 200),
+    did: asText(record.did, 200),
+    memory,
+  };
+}
+
+const CHARACTER_RETRY =
+  "上一版不符合人物输出格式。重写同一个人的这一拍：必须给 mood、want 和完整的 memory（view / remembers / state / wanted 四个数组），不要写别人的动作或台词。";
+
+function memoryKey(text: string): string {
+  return text.replace(/[\s，。！？、：；,.!?:;""''「」『』…—\-]/g, "");
+}
+
+function longestCommonSubstring(a: string, b: string): number {
+  let previous = new Array<number>(b.length + 1).fill(0);
+  let best = 0;
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = new Array<number>(b.length + 1).fill(0);
+    for (let j = 1; j <= b.length; j += 1) {
+      if (a[i - 1] === b[j - 1]) {
+        const length = (previous[j - 1] ?? 0) + 1;
+        current[j] = length;
+        if (length > best) {
+          best = length;
+        }
+      }
+    }
+    previous = current;
+  }
+  return best;
+}
+
+function similarity(a: string, b: string): number {
+  const left = memoryKey(a);
+  const right = memoryKey(b);
+  if (left === "" || right === "") {
+    return 0;
+  }
+  if (left === right) {
+    return 1;
+  }
+  if (left.length < 2 || right.length < 2) {
+    return 0;
+  }
+  const grams = (text: string): Map<string, number> => {
+    const counts = new Map<string, number>();
+    for (let index = 0; index < text.length - 1; index += 1) {
+      const gram = text.slice(index, index + 2);
+      counts.set(gram, (counts.get(gram) ?? 0) + 1);
+    }
+    return counts;
+  };
+  const leftGrams = grams(left);
+  const rightGrams = grams(right);
+  let shared = 0;
+  for (const [gram, count] of leftGrams) {
+    shared += Math.min(count, rightGrams.get(gram) ?? 0);
+  }
+  const dice = (2 * shared) / (left.length - 1 + (right.length - 1));
+  const containment =
+    longestCommonSubstring(left, right) / Math.min(left.length, right.length);
+  return Math.max(dice, containment);
+}
+
+/**
+ * 同一件没变的事，沿用它上一拍的原句；模型换个说法重写时，把原句换回来。
+ * 这样十回合后记忆仍是可读的演进，而不是同一诉求的十种说法。
+ */
+function stabilizeMemory(previous: Mind | undefined, next: Mind): Mind {
+  if (previous === undefined) {
+    return next;
+  }
+  const keep = (before: string[], after: string[]): string[] => {
+    const kept: string[] = [];
+    for (const item of after) {
+      const match = before.find((entry) => similarity(entry, item) >= 0.6);
+      const value = match ?? item;
+      if (!kept.includes(value)) {
+        kept.push(value);
+      }
+    }
+    return kept;
+  };
+  return {
+    view: keep(previous.view, next.view),
+    remembers: keep(previous.remembers, next.remembers),
+    state: keep(previous.state, next.state),
+    wanted: keep(previous.wanted, next.wanted),
+  };
+}
+
+export async function runCharacterMind(
+  input: CharacterInput,
+): Promise<{ value: MindBeat; attempts: number }> {
+  const result = await runStage(
+    buildCharacterMessages(input),
+    (raw) => parseCharacterOutput(raw, input.character),
+    {
+      maxTokens: 1400,
+      retryMessage: CHARACTER_RETRY,
+      maxAttempts: 2,
+    },
+  );
+  const previous = input.ledger.minds[input.character.id];
+  return {
+    value: {
+      ...result.value,
+      memory: stabilizeMemory(previous, result.value.memory),
+    },
+    attempts: result.attempts,
+  };
+}

@@ -42,8 +42,8 @@ import {
 } from "@/lib/character-fields";
 import {
   SESSION_LIMITS,
-  cloneLedger,
-  parseLedger,
+  cloneLedgerV2,
+  parseLedgerV2,
   parseParagraphs,
   saveSession,
   type GameSession,
@@ -1807,7 +1807,7 @@ export default function CreatePage() {
       let ledger: GameSession["ledger"];
       try {
         paragraphs = parseParagraphs(record?.paragraphs);
-        ledger = parseLedger(record?.ledger, validated);
+        ledger = parseLedgerV2(record?.ledger, validated);
       } catch {
         setGenerateError("生成的数据不完整，请稍后再试。");
         return;
@@ -1820,12 +1820,17 @@ export default function CreatePage() {
 
       const now = new Date().toISOString();
       const session: GameSession = {
-        version: 1,
+        version: 2,
         bible: validated,
         ledger,
-        initialLedger: cloneLedger(ledger),
+        initialLedger: cloneLedgerV2(ledger),
         scenes: [
-          { id: "opening", paragraphs, ledger: cloneLedger(ledger), hint },
+          {
+            id: "opening",
+            paragraphs,
+            ledger: cloneLedgerV2(ledger),
+            hint,
+          },
         ],
         ended: false,
         createdAt: now,

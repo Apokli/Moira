@@ -101,3 +101,6 @@ desktop.ini
 
 # 故事文本不进仓库：本地放在 public/stories/，公开仓库只有引擎
 public/stories/*.json
+
+# 离线跑分的角色记忆是本地调试产物，不进仓库
+scripts/proto/mind/

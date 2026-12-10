@@ -1,0 +1,358 @@
+import type { LedgerV2 } from "@/lib/session";
+import type { WorldBible } from "@/lib/world";
+import { fetchCompatMessages } from "@/lib/llm/compat";
+import type { ChatMessage } from "@/lib/llm/prompt";
+import {
+  EMPTY,
+  characterById,
+  describeClock,
+  describeRelationships,
+  describeWorld,
+  nameOf,
+  pickProtagonist,
+  playerSection,
+  previousSceneText,
+  presentIdsOf,
+  recentText,
+  value,
+} from "@/lib/llm/agents/shared";
+import type { Cue, DirectorOutput } from "@/lib/llm/agents/types";
+
+export const DIRECTOR_SYSTEM_PROMPT = [
+  "你是「导演」。你只排场面，不替人物想事，也不写正文。只输出 JSON，不要 Markdown 代码块，不要解释。",
+  "输出必须严格符合这个结构：",
+  '{"present":["人物id"],"place":"此刻在哪","time":"此刻什么时候","cue":[{"id":"人物id","cue":"一句舞台提示"}],"clock":[{"when":"什么时候","what":"会发生什么"}],"offstage":["不在场但正在发生的事"]}',
+  "你的工作只有三件：谁还在场上、此刻在哪/什么时候、台面上有什么正在发生。",
+  "present 默认沿用上一拍；只有世界里已有的人物才能进场，不许凭空造人。玩家控制的主角可以留在场上，但不要替主角行动。",
+  "place / time 只有玩家这一句写了移动、或按了「快进到下一个场景」才变；否则照抄上一拍的 place / time，一个字都不要改。",
+  "玩家这一句明确写了移动（下楼、出门、进楼、往操场走、带路跟上等）时，place 必须换成移动之后的位置，不要沿用旧的 place；time 跟着走。",
+  "cue 是给每个人物的一句舞台提示，一人一句。只写三件事：她现在处在什么位置、正在被什么打扰、台上有什么可以利用的东西。",
+  "cue 里禁止写她想干什么、她的心情、她要达到什么结果，也不许写「她想让主角……」。",
+  "尤其不要写这些词：想要、想让、打算、应该、必须、逼、命令、要她、要让他。cue 是外部条件，不是人物的欲望。",
+  "clock 写 0–2 条会自己往前走的外部事件，比如「九点半熄灯」「三天后稽核组来查账」。",
+  "offstage 写 0–3 条不在场但正在发生的事，留给提示用，比如「楼道里有人开始收摊」。",
+  "不许写人物的动作、台词、心理，也不许写正文；你只排场面。",
+  "不要写未成年性内容、不要写现实政治、不要写真实伤害。",
+].join("\n");
+
+export interface DirectorInput {
+  bible: WorldBible;
+  ledger: LedgerV2;
+  recent: string[][];
+  input: string;
+  advance: boolean;
+}
+
+export function buildDirectorMessages(
+  input: DirectorInput,
+): ChatMessage[] {
+  const protagonist = pickProtagonist(input.bible);
+  const presentIds = presentIdsOf(input.ledger, input.bible);
+  const presentText = presentIds
+    .map((id) => {
+      const character = characterById(input.bible, id);
+      if (character === undefined) {
+        return `- ${id}`;
+      }
+      const tag = character.id === protagonist?.id ? "（玩家控制）" : "";
+      return `- ${character.name}（id：${character.id}）${tag}`;
+    })
+    .join("\n");
+
+  return [
+    { role: "system", content: DIRECTOR_SYSTEM_PROMPT },
+    {
+      role: "user",
+      content: [
+        "请决定玩家这一句之后，下一拍场面怎么摆。",
+        "",
+        "【世界】",
+        describeWorld(input.bible),
+        "",
+        "【关系】",
+        describeRelationships(input.bible),
+        "",
+        "【上一场正文】",
+        previousSceneText(input.recent),
+        "",
+        "【上回说到】",
+        input.ledger.recap.length === 0
+          ? EMPTY
+          : input.ledger.recap.map((item) => `- ${item}`).join("\n"),
+        "",
+        "【当前 place / time】",
+        `place：${value(input.ledger.place)}`,
+        `time：${value(input.ledger.time)}`,
+        "",
+        "【当前 clock】",
+        describeClock(input.ledger.clock),
+        "",
+        "【在场人物】",
+        presentText,
+        "",
+        "【最近三场原文】",
+        recentText(input.recent),
+        "",
+        playerSection(input.input, input.advance),
+      ].join("\n"),
+    },
+  ];
+}
+
+/** 移动信号：宁可少认，也不要把「我到点了」这类话当成换场。 */
+export const MOVE_SIGNAL =
+  /去|走到|走向|走|上楼|下楼|上去|下去|进来|进去|出来|出去|出门|进门|离开|回到|过去|过来|跟上|带我|带她|带他|搬|这边走|那边走/;
+
+const CUE_INTENT =
+  /想要|想让|打算|应该|必须|逼|命令|要她|要他要|要他|要让他|她想|她准备|她的目的/;
+
+export function cueHasIntent(cue: string): boolean {
+  return CUE_INTENT.test(cue);
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("导演输出必须是一个 JSON 对象。");
+  }
+  return value as Record<string, unknown>;
+}
+
+function asString(value: unknown, fallback = ""): string {
+  return typeof value === "string" ? value.trim() : fallback;
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function resolveId(
+  bible: WorldBible,
+  raw: unknown,
+  known: ReadonlySet<string>,
+): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const text = raw.trim();
+  if (known.has(text)) {
+    return text;
+  }
+  return (
+    bible.characters.find((character) => character.name.trim() === text)?.id ??
+    null
+  );
+}
+
+export function parseDirectorOutput(
+  raw: unknown,
+  input: DirectorInput,
+): DirectorOutput {
+  const record = asRecord(raw);
+  const known = new Set(input.bible.characters.map((character) => character.id));
+
+  const present: string[] = [];
+  for (const item of asArray(record.present)) {
+    const id = resolveId(input.bible, item, known);
+    if (id !== null && !present.includes(id) && present.length < 8) {
+      present.push(id);
+    }
+  }
+  if (present.length === 0) {
+    present.push(...presentIdsOf(input.ledger, input.bible));
+  }
+
+  const cue: Cue[] = [];
+  for (const item of asArray(record.cue)) {
+    if (typeof item !== "object" || item === null) {
+      continue;
+    }
+    const cueRecord = item as Record<string, unknown>;
+    const id = resolveId(input.bible, cueRecord.id, known);
+    if (id === null || !present.includes(id)) {
+      continue;
+    }
+    if (cue.some((entry) => entry.id === id)) {
+      continue;
+    }
+    const text = asString(cueRecord.cue).slice(0, 80);
+    if (text !== "") {
+      cue.push({ id, cue: text });
+    }
+  }
+
+  const clock = asArray(record.clock)
+    .slice(0, 2)
+    .map((item) => {
+      const itemRecord =
+        typeof item === "object" && item !== null
+          ? (item as Record<string, unknown>)
+          : {};
+      return {
+        when: asString(itemRecord.when).slice(0, 60),
+        what: asString(itemRecord.what).slice(0, 80),
+      };
+    })
+    .filter((item) => item.when !== "" || item.what !== "");
+
+  const offstage = asArray(record.offstage)
+    .slice(0, 3)
+    .map((item) => (typeof item === "string" ? item.trim().slice(0, 80) : ""))
+    .filter((item) => item !== "");
+
+  return {
+    present,
+    place: asString(record.place, input.ledger.place),
+    time: asString(record.time, input.ledger.time),
+    cue,
+    clock,
+    offstage,
+  };
+}
+
+/** 玩家没提移动、也不是快进时，place/time 一律不许变。 */
+export function applyDirectorGuards(
+  output: DirectorOutput,
+  input: DirectorInput,
+): DirectorOutput {
+  const moved = input.advance || MOVE_SIGNAL.test(input.input);
+  if (moved) {
+    return output;
+  }
+  return {
+    ...output,
+    place: input.ledger.place,
+    time: input.ledger.time,
+  };
+}
+
+export function fallbackDirector(input: DirectorInput): DirectorOutput {
+  const place = input.ledger.place;
+  const time = input.ledger.time;
+  return {
+    present: presentIdsOf(input.ledger, input.bible),
+    place: input.advance && place !== "" ? `${place}外` : place,
+    time: input.advance ? "稍后" : time,
+    cue: [],
+    clock: input.ledger.clock,
+    offstage: [],
+  };
+}
+
+const CUE_RETRY =
+  "上一版的 cue 写了人物想干什么或什么心情。重写 cue：一人一句，只写她此刻的位置、正在被什么打扰、台上有什么可利用的东西；删掉所有欲望、心情和结果。";
+const ADVANCE_RETRY =
+  "玩家按了快进，但 place 和 time 都没变。这次必须换地点或换时间，写到新场景里已经在发生的事情。";
+const MOVE_RETRY =
+  "玩家这一句明确写了移动，但 place 还是旧地点。按玩家写的移动方向把 place 换到移动之后的位置（比如下楼之后到楼梯间/楼下），不要照抄旧 place。";
+const JSON_RETRY =
+  "上一版不是合法 JSON。只输出一个 JSON 对象，键固定为 present / place / time / cue / clock / offstage，不要代码块，不要解释。";
+
+/** 快进两次都没换场时，至少把地点或时间推出去，别把同一场再写一遍。 */
+function forceAdvance(
+  output: DirectorOutput,
+  input: DirectorInput,
+): DirectorOutput {
+  const place = output.place.trim();
+  const time = output.time.trim();
+  return {
+    ...output,
+    place:
+      place === input.ledger.place.trim()
+        ? place === ""
+          ? "别处"
+          : `${place}外`
+        : output.place,
+    time:
+      time === input.ledger.time.trim()
+        ? "稍后"
+        : output.time,
+  };
+}
+
+/**
+ * 导演最多试两次。cue 命中意图词就重试一次；两次都命中就用空 cue 继续，
+ * 不阻断这一回合。JSON 坏掉时重试一次，仍坏则交给调用方走兜底。
+ */
+export async function runDirector(
+  input: DirectorInput,
+): Promise<{ output: DirectorOutput; attempts: number }> {
+  const messages = buildDirectorMessages(input);
+  const extra: string[] = [];
+  let last: DirectorOutput | null = null;
+
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const raw = await fetchCompatMessages(
+      messages,
+      extra,
+      input.advance ? 1200 : 1000,
+    );
+    let parsed: DirectorOutput;
+    try {
+      parsed = applyDirectorGuards(parseDirectorOutput(raw, input), input);
+    } catch {
+      if (attempt < 2) {
+        extra.push(JSON_RETRY);
+        continue;
+      }
+      return { output: fallbackDirector(input), attempts: 2 };
+    }
+    last = parsed;
+
+    const dirty = parsed.cue.some((entry) => cueHasIntent(entry.cue));
+    const advanceStuck =
+      input.advance &&
+      parsed.place.trim() === input.ledger.place.trim() &&
+      parsed.time.trim() === input.ledger.time.trim();
+    const moveStuck =
+      !input.advance &&
+      MOVE_SIGNAL.test(input.input) &&
+      parsed.place.trim() === input.ledger.place.trim();
+
+    if (!dirty && !advanceStuck && !moveStuck) {
+      return { output: parsed, attempts: attempt };
+    }
+    if (attempt < 2) {
+      if (dirty) {
+        extra.push(CUE_RETRY);
+      }
+      if (advanceStuck) {
+        extra.push(ADVANCE_RETRY);
+      }
+      if (moveStuck) {
+        extra.push(MOVE_RETRY);
+      }
+    }
+  }
+
+  let output = last ?? fallbackDirector(input);
+  if (output.cue.some((entry) => cueHasIntent(entry.cue))) {
+    output = { ...output, cue: [] };
+  }
+  if (
+    input.advance &&
+    output.place.trim() === input.ledger.place.trim() &&
+    output.time.trim() === input.ledger.time.trim()
+  ) {
+    output = forceAdvance(output, input);
+  }
+  return { output, attempts: 2 };
+}
+
+export function describeCueFor(
+  director: DirectorOutput,
+  id: string,
+): string {
+  return director.cue.find((entry) => entry.id === id)?.cue ?? EMPTY;
+}
+
+export function directorClockText(director: DirectorOutput): string {
+  return describeClock(director.clock);
+}
+
+export function directorPlaceText(director: DirectorOutput): string {
+  return `place：${value(director.place)}\ntime：${value(director.time)}`;
+}
+
+export function presentName(bible: WorldBible, id: string): string {
+  return nameOf(bible, id);
+}

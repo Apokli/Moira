@@ -1,7 +1,7 @@
 import type { WorldBible } from "@/lib/world";
 import { parseOpeningOutput } from "@/lib/session";
 import { fetchCompatOpening } from "@/lib/llm/compat";
-import { buildMockOpening } from "@/lib/llm/mock";
+import { buildMockOpeningV2 } from "@/lib/llm/agents/mock";
 import {
   resolveProvider,
   type OpeningResult,
@@ -30,7 +30,7 @@ export async function generateOpening(
   const provider: ProviderName = resolveProvider();
 
   if (provider === "mock") {
-    const opening = buildMockOpening(bible);
+    const opening = buildMockOpeningV2(bible);
     return { ...opening, provider, attempts: 1 };
   }
 

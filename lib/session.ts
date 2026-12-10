@@ -33,25 +33,66 @@ export interface Ledger {
   turn: number;
 }
 
+/** v2：一个人物自己的记忆。只有她自己的那一次调用能写。 */
+export interface Mind {
+  /** 她怎么看主角，≤3。 */
+  view: string[];
+  /** 她记着的承诺/债/信息，≤5。 */
+  remembers: string[];
+  /** 她自己的处境，≤2。 */
+  state: string[];
+  /** 她下一步想要什么，≤2。 */
+  wanted: string[];
+}
+
+/** v2：场景时钟上会自己往前走的外部事件。 */
+export interface ClockItem {
+  when: string;
+  what: string;
+}
+
+/** v2 账本：只存场面、时钟和每个人自己的记忆。 */
+export interface LedgerV2 {
+  place: string;
+  time: string;
+  present: string[];
+  /** 上回说到，≤3 句。 */
+  recap: string[];
+  clock: ClockItem[];
+  minds: Record<string, Mind>;
+}
+
+/** 这一拍某个人物自己的想法；记忆在账本 minds 里。 */
+export interface BeatThought {
+  mood: string;
+  want: string;
+  action: string;
+  line: string;
+  silent: string;
+  did: string;
+}
+
 export interface SessionScene {
   id: string;
   paragraphs: string[];
   /** 玩家这一回合写下的动作；开场那场没有，旧会话也可能没有。 */
   action?: string;
   /** 这一场结束后的账本快照；旧会话可能没有。 */
-  ledger?: Ledger;
+  ledger?: LedgerV2;
   /** 给下一回合输入框的方向提示；旧会话可能没有。 */
   hint?: string;
   /** 这一场是「快进到下一个场景」生成的；旧会话没有这个字段。 */
   advance?: boolean;
+  /** 这一拍在场人物的想法，只读展示用。 */
+  thoughts?: Record<string, BeatThought>;
 }
 
 export interface GameSession {
-  version: 1;
+  version: 2;
   bible: WorldBible;
-  ledger: Ledger;
+  ledger: LedgerV2;
   /** 开场那一刻的账本快照；撤回第一回合时回到这里。 */
-  initialLedger: Ledger;
+  initialLedger: LedgerV2;
   /** scenes[0] 是开场，后面每回合一条。 */
   scenes: SessionScene[];
   ended: boolean;
@@ -76,7 +117,14 @@ export const SESSION_LIMITS = {
   rules: 24,
   inputChars: 200,
   cast: 8,
-  hint: 60,
+  hint: 90,
+  mindEntry: 30,
+  mindView: 3,
+  mindRemembers: 5,
+  mindState: 2,
+  mindWanted: 2,
+  recap: 3,
+  clock: 3,
 } as const;
 
 /** 模型每回合返回的增量；mergeLedger 负责把它合进旧账本。 */
@@ -106,12 +154,19 @@ export interface LedgerUpdate {
   owes_done?: string[];
 }
 
-const SESSION_KEY = "moira.session.v1";
+const SESSION_KEY = "moira.session.v2";
+/** v1 的旧键不再读取；读不到 v2 时顺手清掉，不做迁移、不提示。 */
+const LEGACY_SESSION_KEY = "moira.session.v1";
 const VALIDATION_PREFIX = "会话数据校验失败";
 
 /** 账本快照必须是深拷贝，不能让两份会话互相改到。 */
 export function cloneLedger(ledger: Ledger): Ledger {
   return JSON.parse(JSON.stringify(ledger)) as Ledger;
+}
+
+/** v2 账本快照同样深拷贝。 */
+export function cloneLedgerV2(ledger: LedgerV2): LedgerV2 {
+  return JSON.parse(JSON.stringify(ledger)) as LedgerV2;
 }
 
 export type SessionLoadResult =
@@ -389,7 +444,139 @@ export function parseOpeningLedger(raw: unknown, bible: WorldBible): Ledger {
   };
 }
 
-/** 读取模型给出的回合增量；未知人物 id 交给 mergeLedger 丢弃。 */
+/** 读一份人物记忆；数组逐条裁剪到 30 字，超过上限的丢掉。 */
+export function parseMind(raw: unknown, path = "mind"): Mind {
+  const record = asRecord(raw, path);
+  const readList = (value: unknown, field: string, max: number): string[] => {
+    if (value === undefined || value === null) {
+      return [];
+    }
+    const items = asArray(value, `${path}.${field}`);
+    const result: string[] = [];
+    for (const item of items) {
+      if (result.length >= max) {
+        break;
+      }
+      if (typeof item !== "string") {
+        continue;
+      }
+      const text = item.trim().slice(0, SESSION_LIMITS.mindEntry);
+      if (text !== "" && !result.includes(text)) {
+        result.push(text);
+      }
+    }
+    return result;
+  };
+  return {
+    view: readList(record.view, "view", SESSION_LIMITS.mindView),
+    remembers: readList(
+      record.remembers,
+      "remembers",
+      SESSION_LIMITS.mindRemembers,
+    ),
+    state: readList(record.state, "state", SESSION_LIMITS.mindState),
+    wanted: readList(record.wanted, "wanted", SESSION_LIMITS.mindWanted),
+  };
+}
+
+/** 读取 v2 账本；未知人物 id 丢弃，人物记忆按上限裁剪。 */
+export function parseLedgerV2(raw: unknown, bible: WorldBible): LedgerV2 {
+  const record = asRecord(raw, "ledger");
+  const knownIds = new Set(bible.characters.map((character) => character.id));
+
+  const present: string[] = [];
+  const rawPresent =
+    record.present === undefined ? [] : asArray(record.present, "ledger.present");
+  for (const item of rawPresent) {
+    if (present.length >= SESSION_LIMITS.cast) {
+      break;
+    }
+    if (typeof item !== "string") {
+      continue;
+    }
+    const id = item.trim();
+    const resolved = knownIds.has(id)
+      ? id
+      : bible.characters.find((character) => character.name.trim() === id)?.id;
+    if (resolved !== undefined && !present.includes(resolved)) {
+      present.push(resolved);
+    }
+  }
+
+  const recap =
+    record.recap === undefined
+      ? []
+      : readStringList(record.recap, "ledger.recap", SESSION_LIMITS.recap);
+
+  const clock: ClockItem[] = [];
+  const rawClock =
+    record.clock === undefined ? [] : asArray(record.clock, "ledger.clock");
+  for (const [index, item] of rawClock.entries()) {
+    if (clock.length >= SESSION_LIMITS.clock) {
+      break;
+    }
+    const itemPath = `ledger.clock[${index}]`;
+    const itemRecord = asRecord(item, itemPath);
+    const when = readString(itemRecord.when ?? "", `${itemPath}.when`, {
+      allowEmpty: true,
+    });
+    const what = readString(itemRecord.what ?? "", `${itemPath}.what`, {
+      allowEmpty: true,
+    });
+    if (when !== "" || what !== "") {
+      clock.push({ when, what });
+    }
+  }
+
+  const minds: Record<string, Mind> = {};
+  if (record.minds !== undefined && record.minds !== null) {
+    const rawMinds = asRecord(record.minds, "ledger.minds");
+    for (const [id, value] of Object.entries(rawMinds)) {
+      if (!knownIds.has(id)) {
+        continue;
+      }
+      try {
+        minds[id] = parseMind(value, `ledger.minds.${id}`);
+      } catch {
+        // 某个人物的记忆坏了不拖垮整份账本。
+      }
+    }
+  }
+
+  return {
+    place: readString(record.place ?? "", "ledger.place", {
+      allowEmpty: true,
+    }),
+    time: readString(record.time ?? "", "ledger.time", { allowEmpty: true }),
+    present,
+    recap,
+    clock,
+    minds,
+  };
+}
+
+/** v2 开场账本：旧开场提示词给的 cast 直接转成 present，记忆从空开始。 */
+export function parseOpeningLedgerV2(raw: unknown, bible: WorldBible): LedgerV2 {
+  const legacy = parseOpeningLedger(raw, bible);
+  return {
+    place: legacy.place,
+    time: legacy.time,
+    present:
+      legacy.cast.length === 0
+        ? bible.characters
+            .map((character) => character.id)
+            .slice(0, SESSION_LIMITS.cast)
+        : legacy.cast.map((member) => member.id),
+    recap: [],
+    clock: [],
+    minds: {},
+  };
+}
+
+/**
+ * 连续 3 回合没推进的线头：v1 旧账本专用，保留给回退引擎。
+ * v2 不再有 open。
+ */
 export function parseLedgerUpdate(
   raw: unknown,
   bible: WorldBible,
@@ -628,39 +815,70 @@ export function parseTurnOutput(raw: unknown, bible: WorldBible): TurnOutput {
   return { paragraphs, update, ending, hint };
 }
 
-/** 校验 /api/generate 的开场输出。 */
+/** 校验 /api/generate 的开场输出；账本按 v2 读取。 */
 export function parseOpeningOutput(
   raw: unknown,
   bible: WorldBible,
-): { paragraphs: string[]; ledger: Ledger; hint: string | null } {
+): { paragraphs: string[]; ledger: LedgerV2; hint: string | null } {
   const record = asRecord(raw, "开场输出");
   return {
     paragraphs: parseParagraphs(record.paragraphs),
-    ledger: parseOpeningLedger(record.ledger, bible),
+    ledger: parseOpeningLedgerV2(record.ledger, bible),
     hint: readHint(record.hint) ?? null,
   };
 }
 
+/** 某一拍某个人物的想法；坏条目按缺失处理，不拖垮整份会话。 */
+function parseThought(raw: unknown, path: string): BeatThought | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  try {
+    const record = asRecord(raw, path);
+    const field = (key: string): string => {
+      const value = record[key];
+      return typeof value === "string"
+        ? value.trim().slice(0, SESSION_LIMITS.paragraphChars)
+        : "";
+    };
+    const thought: BeatThought = {
+      mood: field("mood"),
+      want: field("want"),
+      action: field("action"),
+      line: field("line"),
+      silent: field("silent"),
+      did: field("did"),
+    };
+    return thought;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * 严格读取会话；scenes 必须正好是「开场 + 已完成回合数」。
- * 任何结构问题都抛带「会话数据校验失败」前缀的中文 Error。
+ * 严格读取 v2 会话；scenes[0] 是开场，后面每回合一条。
+ * version 不是 2 一律判非法，由 loadSession 删掉旧键。
  */
 export function parseSession(raw: unknown): GameSession {
   const record = asRecord(raw, "会话");
-  if (record.version !== 1) {
-    fail("version", "必须是数字 1。");
+  if (record.version !== 2) {
+    fail("version", "必须是数字 2。");
   }
 
   const bible = parseWorldBible(record.bible);
-  const ledger = parseLedger(record.ledger, bible);
+  const ledger = parseLedgerV2(record.ledger, bible);
 
   const rawScenes = asArray(record.scenes, "scenes");
-  if (rawScenes.length !== ledger.turn + 1) {
+  if (rawScenes.length === 0) {
+    fail("scenes", "至少要有一场开场。");
+  }
+  if (rawScenes.length - 1 > SESSION_LIMITS.turns) {
     fail(
       "scenes",
-      `长度必须等于账本回合数 + 1（${ledger.turn + 1}），实际是 ${rawScenes.length}。`,
+      `最多 ${SESSION_LIMITS.turns + 1} 场（开场 + ${SESSION_LIMITS.turns} 回合），实际是 ${rawScenes.length}。`,
     );
   }
+  const knownIds = new Set(bible.characters.map((character) => character.id));
   const scenes = rawScenes.map((item, index) => {
     const path = `scenes[${index}]`;
     const sceneRecord = asRecord(item, path);
@@ -683,19 +901,41 @@ export function parseSession(raw: unknown): GameSession {
     }
     if (sceneRecord.ledger !== undefined && sceneRecord.ledger !== null) {
       try {
-        scene.ledger = parseLedger(sceneRecord.ledger, bible);
+        scene.ledger = parseLedgerV2(sceneRecord.ledger, bible);
       } catch {
-        // 旧数据里的坏快照按缺失处理，不拖垮整份会话。
+        // 坏快照按缺失处理，不拖垮整份会话。
+      }
+    }
+    if (
+      sceneRecord.thoughts !== undefined &&
+      sceneRecord.thoughts !== null &&
+      typeof sceneRecord.thoughts === "object" &&
+      !Array.isArray(sceneRecord.thoughts)
+    ) {
+      const thoughts: Record<string, BeatThought> = {};
+      for (const [id, value] of Object.entries(
+        sceneRecord.thoughts as Record<string, unknown>,
+      )) {
+        if (!knownIds.has(id)) {
+          continue;
+        }
+        const thought = parseThought(value, `${path}.thoughts.${id}`);
+        if (thought !== null) {
+          thoughts[id] = thought;
+        }
+      }
+      if (Object.keys(thoughts).length > 0) {
+        scene.thoughts = thoughts;
       }
     }
     return scene;
   });
 
-  // 旧会话迁移：没有初始快照就用第一场的快照；都没有时退回当前账本（唯一确定的状态）。
-  let initialLedger: Ledger | undefined;
+  // 没有初始快照就用第一场的快照；都没有时退回当前账本（唯一确定的状态）。
+  let initialLedger: LedgerV2 | undefined;
   if (record.initialLedger !== undefined && record.initialLedger !== null) {
     try {
-      initialLedger = parseLedger(record.initialLedger, bible);
+      initialLedger = parseLedgerV2(record.initialLedger, bible);
     } catch {
       initialLedger = undefined;
     }
@@ -703,14 +943,13 @@ export function parseSession(raw: unknown): GameSession {
   if (initialLedger === undefined) {
     initialLedger =
       scenes[0]?.ledger !== undefined
-        ? cloneLedger(scenes[0].ledger)
-        : cloneLedger(ledger);
+        ? cloneLedgerV2(scenes[0].ledger)
+        : cloneLedgerV2(ledger);
   }
 
-  // 旧会话没有逐场快照：只给最后一场补当前账本，更早的回合不提供撤回。
   const lastScene = scenes[scenes.length - 1];
   if (lastScene !== undefined && lastScene.ledger === undefined) {
-    lastScene.ledger = cloneLedger(ledger);
+    lastScene.ledger = cloneLedgerV2(ledger);
   }
 
   if (typeof record.ended !== "boolean") {
@@ -718,7 +957,7 @@ export function parseSession(raw: unknown): GameSession {
   }
 
   const result: GameSession = {
-    version: 1,
+    version: 2,
     bible,
     ledger,
     initialLedger,
@@ -920,37 +1159,13 @@ export function mergeLedger(
 }
 
 /**
- * 连续 3 回合没推进的线头：同一句原样存在于最近两场已完成的回合快照，以及这一回合的新账本。
- * 只在有快照链的新会话里生效；旧会话没有更早的快照，不瞎猜、不伪造历史。
+ * v1 的旧线头过期判断；v2 不再有 open，保留函数签名给回退引擎。
  */
 export function expireStaleOpen(
   ledger: Ledger,
-  scenes: SessionScene[],
+  _scenes: SessionScene[],
 ): Ledger {
-  const prior = scenes
-    .map((scene) => scene.ledger)
-    .filter(
-      (snapshot): snapshot is Ledger =>
-        snapshot !== undefined && snapshot.turn >= 1,
-    );
-  if (prior.length < 2) {
-    return ledger;
-  }
-  const [previous, beforePrevious] = prior.slice(-2);
-  const kept = ledger.open.filter((item) => {
-    const key = normalizeLedgerText(item);
-    const inPrevious = previous.open.some(
-      (entry) => normalizeLedgerText(entry) === key,
-    );
-    const inBeforePrevious = beforePrevious.open.some(
-      (entry) => normalizeLedgerText(entry) === key,
-    );
-    return !(inPrevious && inBeforePrevious);
-  });
-  if (kept.length === ledger.open.length) {
-    return ledger;
-  }
-  return { ...ledger, open: kept };
+  return ledger;
 }
 
 /**
@@ -998,15 +1213,34 @@ export function emptyLedger(): Ledger {
   };
 }
 
+export function emptyLedgerV2(): LedgerV2 {
+  return {
+    place: "",
+    time: "",
+    present: [],
+    recap: [],
+    clock: [],
+    minds: {},
+  };
+}
+
 function removeKey(): void {
   try {
-    getStorage()?.removeItem(SESSION_KEY);
+    const storage = getStorage();
+    if (!storage) {
+      return;
+    }
+    storage.removeItem(SESSION_KEY);
+    storage.removeItem(LEGACY_SESSION_KEY);
   } catch {
     // 存储不可用时没有可清的内容。
   }
 }
 
-/** 读会话；缺失、损坏或结构不对都不抛异常。 */
+/**
+ * 读会话；缺失、损坏、版本不是 2 都静默清掉，回到空态。
+ * 不做迁移、不弹提示。
+ */
 export function loadSession(): SessionLoadResult {
   try {
     const storage = getStorage();
@@ -1015,13 +1249,14 @@ export function loadSession(): SessionLoadResult {
     }
     const rawText = storage.getItem(SESSION_KEY);
     if (rawText === null) {
+      storage.removeItem(LEGACY_SESSION_KEY);
       return { status: "missing" };
     }
     const raw: unknown = JSON.parse(rawText);
     return { status: "ready", session: parseSession(raw) };
   } catch {
     removeKey();
-    return { status: "invalid" };
+    return { status: "missing" };
   }
 }
 

@@ -2,11 +2,12 @@ import { NextResponse } from "next/server";
 
 import { attemptsOf, LlmError, playerMessage } from "@/lib/llm/errors";
 import { resolveProvider } from "@/lib/llm/provider";
-import { generateTurn } from "@/lib/llm/turn";
+import { generateTurnV2 } from "@/lib/llm/agents/turn";
 import {
-  parseLedger,
+  parseLedgerV2,
   PLAYER_ACTION_PREFIX,
   SESSION_LIMITS,
+  type LedgerV2,
 } from "@/lib/session";
 import { parseWorldBible, type WorldBible } from "@/lib/world";
 
@@ -115,9 +116,9 @@ export async function POST(request: Request) {
     );
   }
 
-  let ledger;
+  let ledger: LedgerV2;
   try {
-    ledger = parseLedger(record.ledger, bible);
+    ledger = parseLedgerV2(record.ledger, bible);
   } catch (error) {
     const message = errorMessage(error);
     return json(
@@ -149,9 +150,9 @@ export async function POST(request: Request) {
   }
 
   try {
-    const result = await generateTurn({ bible, ledger, recent, input, advance });
+    const result = await generateTurnV2({ bible, ledger, recent, input, advance });
     console.info(
-      `[api/turn] provider=${result.provider} status=200 attempts=${result.attempts} ms=${Date.now() - startedAt}${advanceNote}`,
+      `[api/turn] v2 provider=${result.provider} status=200 attempts=${result.attempts} minds=${Object.keys(result.thoughts).length} failures=${result.failures.length} ms=${result.timings.total} director=${result.timings.director} mindsMs=${result.timings.minds} writer=${result.timings.writer}${advanceNote}`,
     );
     return json(result, 200);
   } catch (error) {

@@ -1,0 +1,284 @@
+import type { LedgerV2, Mind } from "@/lib/session";
+import type { WorldBible } from "@/lib/world";
+import { resolveProvider, type ProviderName } from "@/lib/llm/provider";
+import {
+  fallbackDirector,
+  runDirector,
+  type DirectorInput,
+} from "@/lib/llm/agents/director";
+import {
+  runCharacterMind,
+  type CharacterInput,
+} from "@/lib/llm/agents/character";
+import {
+  fallbackWriter,
+  runWriter,
+  type WriterInput,
+} from "@/lib/llm/agents/writer";
+import {
+  buildMockDirector,
+  buildMockMind,
+  buildMockWriter,
+} from "@/lib/llm/agents/mock";
+import type {
+  DirectorOutput,
+  MindBeat,
+  MindFailure,
+  TurnTimings,
+  WriterOutput,
+} from "@/lib/llm/agents/types";
+import { pickProtagonist } from "@/lib/llm/agents/shared";
+
+export interface TurnInputV2 {
+  bible: WorldBible;
+  ledger: LedgerV2;
+  recent: string[][];
+  input: string;
+  advance?: boolean;
+}
+
+export interface TurnResultV2 {
+  paragraphs: string[];
+  ledger: LedgerV2;
+  ending: string | null;
+  hint: string | null;
+  /** 这一拍在场人物的想法；只读抽屉用。主角不在这里。 */
+  thoughts: Record<string, MindBeat>;
+  provider: ProviderName;
+  attempts: number;
+  timings: TurnTimings;
+  failures: MindFailure[];
+}
+
+function emptyMind(): Mind {
+  return { view: [], remembers: [], state: [], wanted: [] };
+}
+
+/** 上回说到：这一场最后三句，每句最多 60 字。 */
+export function buildRecap(paragraphs: string[]): string[] {
+  const sentences = paragraphs
+    .join("")
+    .split(/(?<=[。！？!?])/)
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => sentence !== "");
+  return sentences.slice(-3).map((sentence) => sentence.slice(0, 60));
+}
+
+function toDirectorInput(input: TurnInputV2): DirectorInput {
+  return {
+    bible: input.bible,
+    ledger: input.ledger,
+    recent: input.recent,
+    input: input.input,
+    advance: input.advance ?? false,
+  };
+}
+
+function toWriterInput(
+  input: TurnInputV2,
+  director: DirectorOutput,
+  thoughts: Record<string, MindBeat>,
+): WriterInput {
+  return {
+    bible: input.bible,
+    ledger: input.ledger,
+    recent: input.recent,
+    input: input.input,
+    advance: input.advance ?? false,
+    director,
+    thoughts,
+    present: director.present,
+  };
+}
+
+function buildNextLedger(
+  input: TurnInputV2,
+  director: DirectorOutput,
+  writer: WriterOutput,
+  thoughts: Record<string, MindBeat>,
+): LedgerV2 {
+  const minds: Record<string, Mind> = { ...input.ledger.minds };
+  for (const [id, thought] of Object.entries(thoughts)) {
+    minds[id] = thought.memory;
+  }
+  return {
+    place: director.place.trim() === "" ? input.ledger.place : director.place,
+    time: director.time.trim() === "" ? input.ledger.time : director.time,
+    present: director.present,
+    recap: buildRecap(writer.paragraphs),
+    clock: director.clock.slice(0, 3),
+    minds,
+  };
+}
+
+/**
+ * v2 回合：导演 1 次 → 人物并行 N 次 → 执笔 1 次。
+ * 单个人物失败不拖垮整拍：用她上一拍的 memory + 空 action 继续。
+ */
+export async function generateTurnV2(
+  input: TurnInputV2,
+): Promise<TurnResultV2> {
+  const provider = resolveProvider();
+  const startedAt = Date.now();
+  const failures: MindFailure[] = [];
+  const protagonist = pickProtagonist(input.bible);
+
+  if (provider === "mock") {
+    const director = buildMockDirector(toDirectorInput(input));
+    const thoughts: Record<string, MindBeat> = {};
+    const mindIds = director.present.filter(
+      (id) => id !== protagonist?.id,
+    );
+    for (const id of mindIds) {
+      const character = input.bible.characters.find((item) => item.id === id);
+      if (character === undefined) {
+        continue;
+      }
+      const characterInput: CharacterInput = {
+        bible: input.bible,
+        ledger: input.ledger,
+        recent: input.recent,
+        input: input.input,
+        character,
+        protagonist,
+        cue:
+          director.cue.find((entry) => entry.id === id)?.cue ?? "",
+        clock: director.clock,
+        place: director.place,
+        time: director.time,
+      };
+      thoughts[id] = buildMockMind(characterInput);
+    }
+    const writer = buildMockWriter(
+      toWriterInput(input, director, thoughts),
+    );
+    const ledger = buildNextLedger(input, director, writer, thoughts);
+    return {
+      paragraphs: writer.paragraphs,
+      ledger,
+      ending: writer.ending,
+      hint: writer.hint,
+      thoughts,
+      provider,
+      attempts: 3,
+      timings: {
+        director: 0,
+        minds: 0,
+        writer: 0,
+        total: Date.now() - startedAt,
+      },
+      failures,
+    };
+  }
+
+  let attempts = 0;
+  const directorStart = Date.now();
+  let director: DirectorOutput;
+  try {
+    const result = await runDirector(toDirectorInput(input));
+    director = result.output;
+    attempts += result.attempts;
+  } catch (error) {
+    director = fallbackDirector(toDirectorInput(input));
+    console.info(
+      `[api/turn] v2-director-fallback reason=${
+        error instanceof Error && error.message.includes("JSON")
+          ? "invalid-json"
+          : "stage-failed"
+      }`,
+    );
+  }
+  const directorMs = Date.now() - directorStart;
+
+  const mindsStart = Date.now();
+  const mindIds = director.present.filter((id) => id !== protagonist?.id);
+  const thoughts: Record<string, MindBeat> = {};
+  const settled = await Promise.allSettled(
+    mindIds.map(async (id) => {
+      const character = input.bible.characters.find((item) => item.id === id);
+      if (character === undefined) {
+        throw new Error(`unknown-character:${id}`);
+      }
+      const characterInput: CharacterInput = {
+        bible: input.bible,
+        ledger: input.ledger,
+        recent: input.recent,
+        input: input.input,
+        character,
+        protagonist,
+        cue: director.cue.find((entry) => entry.id === id)?.cue ?? "",
+        clock: director.clock,
+        place: director.place,
+        time: director.time,
+      };
+      const result = await runCharacterMind(characterInput);
+      return { id, value: result.value, attempts: result.attempts };
+    }),
+  );
+
+  for (const [index, outcome] of settled.entries()) {
+    const id = mindIds[index];
+    if (id === undefined) {
+      continue;
+    }
+    if (outcome.status === "fulfilled") {
+      const { value, attempts: used } = outcome.value;
+      thoughts[id] = value;
+      attempts += used;
+      continue;
+    }
+    const previous = input.ledger.minds[id];
+    const name =
+      input.bible.characters.find((item) => item.id === id)?.name ?? id;
+    thoughts[id] = {
+      mood: "她这一拍没有接上。",
+      want: previous?.wanted[0] ?? "",
+      action: "",
+      line: "",
+      silent: "",
+      did: "",
+      memory: previous === undefined ? emptyMind() : previous,
+    };
+    failures.push({ id, reason: "mind-failed" });
+    console.info(`[api/turn] v2-mind-fallback id=${id} name=${name}`);
+    attempts += 1;
+  }
+  const mindsMs = Date.now() - mindsStart;
+
+  const writerStart = Date.now();
+  const writerInput = toWriterInput(input, director, thoughts);
+  let writer: WriterOutput;
+  try {
+    const result = await runWriter(writerInput);
+    writer = result.value;
+    attempts += result.attempts;
+  } catch (error) {
+    writer = fallbackWriter(writerInput);
+    console.info(
+      `[api/turn] v2-writer-fallback reason=${
+        error instanceof Error && error.message.includes("复读")
+          ? "echo"
+          : "stage-failed"
+      }`,
+    );
+    attempts += 2;
+  }
+  const writerMs = Date.now() - writerStart;
+
+  return {
+    paragraphs: writer.paragraphs,
+    ledger: buildNextLedger(input, director, writer, thoughts),
+    ending: writer.ending,
+    hint: writer.hint,
+    thoughts,
+    provider,
+    attempts,
+    timings: {
+      director: directorMs,
+      minds: mindsMs,
+      writer: writerMs,
+      total: Date.now() - startedAt,
+    },
+    failures,
+  };
+}

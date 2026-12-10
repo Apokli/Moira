@@ -162,6 +162,18 @@ async function requestJson(
   }
 }
 
+/**
+ * v2 三段式：导演、人物、执笔各自拼好 messages 后走同一个端点。
+ * 校验与重试由调用方负责，这里只做一次上游请求。
+ */
+export async function fetchCompatMessages(
+  messages: ChatMessage[],
+  extraUserMessages: readonly string[] = [],
+  maxTokens = 2000,
+): Promise<unknown> {
+  return requestJson(messages, extraUserMessages, maxTokens);
+}
+
 /** 生成开场：输出段落与开场账本。 */
 export async function fetchCompatOpening(
   bible: WorldBible,
