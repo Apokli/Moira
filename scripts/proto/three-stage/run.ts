@@ -213,6 +213,10 @@ function metricRow(record: TurnRecord): string {
       : maybe.directorRepeat
         ? `是(${(maybe.directorRepeatRatio ?? 0).toFixed(2)})`
         : `否(${(maybe.directorRepeatRatio ?? 0).toFixed(2)})`;
+  const who =
+    record.engine === "b" && record.characters.length > 0
+      ? record.characters.map((item) => item.name).join("、")
+      : "—";
   const changeRepeat =
     maybe.beatChangeRepeat === undefined
       ? "—"
@@ -231,6 +235,7 @@ function metricRow(record: TurnRecord): string {
     placeMissing,
     move,
     repeat,
+    who,
     record.beat?.repeatKey ?? "—",
     record.outcomeKind ?? "—",
     changeRepeat,
@@ -240,13 +245,13 @@ function metricRow(record: TurnRecord): string {
 }
 
 function tableHeader(): string {
-  return "回合 | 耗时s | prompt | completion | 复读meta/quote | 记账腔 | 催场 | 推进信号 | placeMissing | 玩家移动 | 导演重复 | 诉求key | outcome | change重复 | 字数 | 段数";
+  return "回合 | 耗时s | prompt | completion | 复读meta/quote | 记账腔 | 催场 | 推进信号 | placeMissing | 玩家移动 | 导演重复 | 出手者 | 诉求key | outcome | change重复 | 字数 | 段数";
 }
 
 function tableBody(records: TurnRecord[]): string[] {
   return [
     tableHeader(),
-    "--- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---",
+    "--- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---",
     ...records.map((record) => `| ${metricRow(record)} |`),
   ];
 }
@@ -357,6 +362,46 @@ function buildSummary(outDir: string): void {
             (record.factsAdded ?? []).join("；").replace(/\|/g, "\\|") || "—",
           ].join(" | ")} |`,
       ),
+      "",
+    );
+  }
+
+  if (b.length > 0) {
+    const counts = new Map<string, number>();
+    const nameOf = (record: TurnRecord, id: string): string =>
+      record.characters.find((item) => item.id === id)?.name ?? id;
+    for (const record of b) {
+      for (const id of record.beat?.who ?? []) {
+        const name = nameOf(record, id);
+        counts.set(name, (counts.get(name) ?? 0) + 1);
+      }
+    }
+    const twoWho = b.filter(
+      (record) => (record.beat?.who ?? []).length === 2,
+    );
+    lines.push(
+      "## B 引擎：出手者",
+      "",
+      `- beat.who 序列：${b
+        .map(
+          (record) =>
+            `T${record.turn}=${
+              (record.beat?.who ?? []).length === 0
+                ? "—"
+                : (record.beat?.who ?? [])
+                    .map((id) => nameOf(record, id))
+                    .join("、")
+            }`,
+        )
+        .join(" → ")}`,
+      `- 每个出手者被选次数：${[...counts.entries()]
+        .map(([name, count]) => `${name}=${count}`)
+        .join("，")}`,
+      `- who 长度为 2 的回合：${twoWho.length}（${
+        twoWho.length === 0
+          ? "无"
+          : twoWho.map((record) => `T${record.turn}`).join("、")
+      }）`,
       "",
     );
   }

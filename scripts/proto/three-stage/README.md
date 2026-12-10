@@ -21,7 +21,7 @@ npx -y tsx@4.23.15 scripts/proto/three-stage/run.ts \
 `--engine a` 跑现有引擎。两次跑完后，`--out` 目录里会有：
 
 - `turns-a.jsonl` / `turns-b.jsonl`：每回合一条，含完整正文、完整账本、该回合 beat / 角色输出、耗时、token、自动检出与 `violations`。
-- `summary.md`：两边的指标表、第 4/7/10 回合正文原文、B 引擎的 beat 与角色原始 JSON 样例、总 token、失败次数与违规回合。
+- `summary.md`：两边的指标表（含「出手者」列）、第 4/7/10 回合正文原文、B 引擎的 beat 与角色原始 JSON 样例、outcome 序列与出手者统计、总 token、失败次数与违规回合。
 - 只改 `summary.md` 时加 `--summary-only --out <dir>`，不会再调模型。
 
 fake 上游联调时，先在外部进程环境里设置 `MOIRA_LLM=compat`、`MOIRA_LLM_BASE_URL`、`MOIRA_LLM_API_KEY`、`MOIRA_LLM_MODEL`；`run.ts` 不会覆盖已经存在的环境变量，也不会把私有文件内容写进仓库。
