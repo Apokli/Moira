@@ -133,6 +133,11 @@ export interface MetricsInput {
   after: Ledger;
   /** 角色这一拍实际让出的东西；引擎 A 没有这一项。 */
   gives?: string[];
+  /** 导演这一拍所有 task 的 want。 */
+  currentWants?: string[];
+  /** 之前各拍用过的 want 列表（按时间顺序）。 */
+  previousWants?: string[];
+  /** 旧接口：单个 want；与 currentWants 同时给时取更大的重合度。 */
   currentWant?: string;
   previousWant?: string;
   /** 导演这一拍的 change 与账本里最近 8 条已落地的事实。 */
@@ -174,12 +179,32 @@ export function measureTurn(input: MetricsInput): TurnMetrics {
   ].filter(Boolean).length;
 
   const playerMoveSignal = hasMoveSignal(input.playerInput);
+  const currentWants =
+    input.currentWants !== undefined && input.currentWants.length > 0
+      ? input.currentWants
+      : input.currentWant === undefined
+        ? []
+        : [input.currentWant];
+  const previousWants =
+    input.previousWants !== undefined && input.previousWants.length > 0
+      ? input.previousWants
+      : input.previousWant === undefined
+        ? []
+        : [input.previousWant];
   const ratio =
-    input.currentWant !== undefined &&
-    input.previousWant !== undefined &&
-    input.currentWant !== "" &&
-    input.previousWant !== ""
-      ? repetitionRatio(input.currentWant, input.previousWant)
+    currentWants.length > 0 && previousWants.length > 0
+      ? currentWants.reduce(
+          (best, want) =>
+            want === ""
+              ? best
+              : Math.max(
+                  best,
+                  ...previousWants.map((previous) =>
+                    previous === "" ? 0 : repetitionRatio(want, previous),
+                  ),
+                ),
+          0,
+        )
       : 0;
   const changeRatio =
     input.change !== undefined &&

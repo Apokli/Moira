@@ -9,6 +9,7 @@ import { measureTurn, repetitionRatio, type TurnMetrics } from "./metrics";
 import {
   installUsageRecorder,
   runTurn,
+  tasksOf,
   usageCursor,
   usageSince,
   type Beat,
@@ -217,6 +218,18 @@ function metricRow(record: TurnRecord): string {
     record.engine === "b" && record.characters.length > 0
       ? record.characters.map((item) => item.name).join("、")
       : "—";
+  const taskNames =
+    record.engine === "b" && record.beat !== null
+      ? tasksOf(record.beat).map(
+          (task) =>
+            record.characters.find((item) => item.id === task.id)?.name ??
+            task.id,
+        )
+      : [];
+  const tasks =
+    taskNames.length === 0
+      ? "—"
+      : `${taskNames.length}（${taskNames.join("+")}）`;
   const changeRepeat =
     maybe.beatChangeRepeat === undefined
       ? "—"
@@ -236,6 +249,7 @@ function metricRow(record: TurnRecord): string {
     move,
     repeat,
     who,
+    tasks,
     record.beat?.repeatKey ?? "—",
     record.outcomeKind ?? "—",
     changeRepeat,
@@ -245,13 +259,13 @@ function metricRow(record: TurnRecord): string {
 }
 
 function tableHeader(): string {
-  return "回合 | 耗时s | prompt | completion | 复读meta/quote | 记账腔 | 催场 | 推进信号 | placeMissing | 玩家移动 | 导演重复 | 出手者 | 诉求key | outcome | change重复 | 字数 | 段数";
+  return "回合 | 耗时s | prompt | completion | 复读meta/quote | 记账腔 | 催场 | 推进信号 | placeMissing | 玩家移动 | 导演重复 | 出手者 | tasks | 诉求key | outcome | change重复 | 字数 | 段数";
 }
 
 function tableBody(records: TurnRecord[]): string[] {
   return [
     tableHeader(),
-    "--- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---",
+    "--- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---",
     ...records.map((record) => `| ${metricRow(record)} |`),
   ];
 }
@@ -348,19 +362,26 @@ function buildSummary(outDir: string): void {
       `- outcome 序列：${b
         .map((record) => `T${record.turn}=${record.outcomeKind ?? "—"}`)
         .join(" → ")}`,
-      `- 连续 refuse 最长：${maxRefuse} 拍`,
+      `- 连续 refuse 最长：${maxRefuse} 拍（两项任务都 refuse 才算一拍 refuse）`,
       "",
-      "| 回合 | repeatKey | outcome | result | 本回合新增 facts |",
-      "--- | --- | --- | --- | ---",
-      ...b.map(
-        (record) =>
-          `| ${[
-            record.turn,
-            record.beat?.repeatKey ?? "—",
-            record.outcomeKind ?? "—",
-            (record.beat?.task.result ?? "").replace(/\|/g, "\\|") || "—",
-            (record.factsAdded ?? []).join("；").replace(/\|/g, "\\|") || "—",
-          ].join(" | ")} |`,
+      "| 回合 | 主人 | repeatKey | outcome | result | 本回合新增 facts |",
+      "--- | --- | --- | --- | --- | ---",
+      ...b.flatMap((record) =>
+        tasksOf(record.beat).map(
+          (task, index) =>
+            `| ${[
+              index === 0 ? record.turn : "",
+              record.characters.find((item) => item.id === task.id)?.name ??
+                task.id,
+              index === 0 ? (record.beat?.repeatKey ?? "—") : "",
+              task.outcome,
+              task.result.replace(/\|/g, "\\|") || "—",
+              index === 0
+                ? (record.factsAdded ?? []).join("；").replace(/\|/g, "\\|") ||
+                  "—"
+                : "",
+            ].join(" | ")} |`,
+        ),
       ),
       "",
     );
@@ -662,11 +683,16 @@ async function main(): Promise<void> {
         before,
         after: ledger,
         gives,
-        currentWant: result.beat?.task.want,
-        previousWant: previousWants[previousWants.length - 1] ?? "",
+        currentWants: tasksOf(result.beat).map((task) => task.want),
+        previousWants: [...previousWants],
         change: result.beat?.change,
         landedFacts: before.facts.slice(-8),
-        outcomeKind: result.beat?.task.outcome,
+        outcomeKind:
+          result.beat === null
+            ? ""
+            : tasksOf(result.beat)
+                .map((task) => task.outcome)
+                .join("/"),
       });
       const violations: TurnViolation[] = [];
       if (result.placeUsedFallback) {
@@ -684,7 +710,7 @@ async function main(): Promise<void> {
       if (metrics.directorRepeat) {
         violations.push({
           code: "director-repeat",
-          detail: `与上一回合 task.want 重合度 ${metrics.directorRepeatRatio}`,
+          detail: `与之前用过的 task.want 重合度 ${metrics.directorRepeatRatio}`,
         });
       }
       const beatKey = result.beat?.repeatKey ?? "";
@@ -732,7 +758,12 @@ async function main(): Promise<void> {
         metrics,
         failures: result.failures,
         violations,
-        outcomeKind: result.beat?.task.outcome ?? null,
+        outcomeKind:
+          result.beat === null
+            ? null
+            : tasksOf(result.beat)
+                .map((task) => task.outcome)
+                .join("/"),
         refuseStreak: 0,
         outcomeHonored:
           result.characters.length === 0
@@ -741,7 +772,8 @@ async function main(): Promise<void> {
       };
     }
 
-    if (record.outcomeKind === "refuse") {
+    const beatTasks = tasksOf(record.beat);
+    if (beatTasks.length > 0 && beatTasks.every((task) => task.outcome === "refuse")) {
       record.refuseStreak = refuseStreak + 1;
       refuseStreak = record.refuseStreak;
     } else {
@@ -753,9 +785,16 @@ async function main(): Promise<void> {
       recent.shift();
     }
     if (options.engine === "b" && record.beat !== null) {
-      previousWants.push(record.beat.task.want);
+      for (const task of tasksOf(record.beat)) {
+        previousWants.push(task.want);
+      }
       previousKeys.push(record.beat.repeatKey);
-      previousOutcomes.push(record.beat.task.outcome);
+      const kinds = [
+        ...new Set(tasksOf(record.beat).map((task) => task.outcome)),
+      ];
+      previousOutcomes.push(
+        kinds.length === 1 && kinds[0] !== undefined ? kinds[0] : "mixed",
+      );
     }
     fs.appendFileSync(outFile, `${JSON.stringify(record)}\n`, "utf8");
 

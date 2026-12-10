@@ -31,8 +31,11 @@ export interface BeatTask {
 }
 
 export interface Beat {
+  /** 与 tasks 一一对应：每个出手的人都有自己的诉求。 */
   who: string[];
-  task: BeatTask;
+  tasks: BeatTask[];
+  /** 旧版单任务格式（第四轮及以前的 jsonl）；新输出只写 tasks。 */
+  task?: BeatTask;
   repeatKey: string;
   change: string;
   hook: string;
@@ -250,6 +253,17 @@ function readText(record: Record<string, unknown> | null, key: string): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+export function tasksOf(beat: Beat | null): BeatTask[] {
+  if (beat === null) {
+    return [];
+  }
+  const tasks = Array.isArray(beat.tasks) ? beat.tasks : [];
+  if (tasks.length > 0) {
+    return tasks;
+  }
+  return beat.task === undefined ? [] : [beat.task];
+}
+
 function parseBeat(
   raw: unknown,
   presentIds: string[],
@@ -261,43 +275,53 @@ function parseBeat(
     throw new Error("没有 beat 对象");
   }
   const known = new Set(presentIds);
-  const rawWho = Array.isArray(beat.who) ? beat.who : [];
-  const who = [
-    ...new Set(
-      rawWho.filter(
-        (item): item is string =>
-          typeof item === "string" &&
-          known.has(item) &&
-          item !== protagonistId,
-      ),
-    ),
-  ].slice(0, 2);
-  if (who.length === 0) {
-    throw new Error("beat.who 里没有合法的非主角在场人物");
+  const legacyTask = asRecord(beat.task);
+  const rawTasks = Array.isArray(beat.tasks)
+    ? beat.tasks
+    : legacyTask === null
+      ? []
+      : [legacyTask];
+  const seen = new Set<string>();
+  const tasks: BeatTask[] = [];
+  for (const item of rawTasks) {
+    const record = asRecord(item);
+    if (record === null) {
+      continue;
+    }
+    const id = readText(record, "id");
+    if (!known.has(id) || id === protagonistId || seen.has(id)) {
+      continue;
+    }
+    const want = readText(record, "want");
+    if (want === "") {
+      throw new Error(`beat.tasks 里 ${id} 的 want 是空的`);
+    }
+    const outcome = readText(record, "outcome");
+    if (outcome !== "give" && outcome !== "refuse" && outcome !== "shift") {
+      throw new Error(`beat.tasks 里 ${id} 的 outcome 必须是 give / refuse / shift`);
+    }
+    seen.add(id);
+    tasks.push({
+      id,
+      want,
+      how: readText(record, "how"),
+      outcome,
+      result: readText(record, "result"),
+    });
+    if (tasks.length === 2) {
+      break;
+    }
   }
-  const task = asRecord(beat.task);
-  const taskId = readText(task, "id");
-  const want = readText(task, "want");
-  if (want === "") {
-    throw new Error("beat.task.want 是空的");
+  if (tasks.length === 0) {
+    throw new Error("beat.tasks 里没有合法的非主角在场人物");
   }
   const change = readText(beat, "change");
   if (change === "") {
     throw new Error("beat.change 是空的");
   }
-  const outcome = readText(task, "outcome");
-  if (outcome !== "give" && outcome !== "refuse" && outcome !== "shift") {
-    throw new Error("beat.task.outcome 必须是 give / refuse / shift");
-  }
   return {
-    who,
-    task: {
-      id: who.includes(taskId) ? taskId : who[0],
-      want,
-      how: readText(task, "how"),
-      outcome,
-      result: readText(task, "result"),
-    },
+    who: tasks.map((task) => task.id),
+    tasks,
     repeatKey: readText(beat, "repeatKey"),
     change,
     hook: readText(beat, "hook"),
@@ -333,22 +357,28 @@ function parseCharacterOutput(raw: unknown): CharacterOutput {
 /* ------------------------------------------------------------------ */
 
 const DIRECTOR_REPEAT_RETRY =
-  "系统判定：这一拍的 repeatKey 在本场已经出现过两次以上，超过「同一诉求最多两次」的上限。这一拍禁止再要同一个结果：task.want 必须换成完全不同的事（离开、换话题、提出新要求），outcome 必须是 give 或 refuse，change 必须写成结果——沈知行已经回答、明确拒绝、或她改成条件；不许再写「逼他说清/认下来/答一句」。repeatKey 必须换新标签。如果再写同一个诉求，这一拍作废。";
+  "系统判定：这一拍的 repeatKey 在本场已经出现过两次以上，超过「同一诉求最多两次」的上限。这一拍禁止再要同一个结果：tasks 里每一项的 want 都必须换成完全不同的事（离开、换话题、提出新要求），outcome 必须是 give 或 refuse，change 必须写成结果——沈知行已经回答、明确拒绝、或她改成条件；不许再写「逼他说清/认下来/答一句」。repeatKey 必须换新标签。如果再写同一个诉求，这一拍作废。";
 
 const DIRECTOR_RESULT_RETRY =
-  "系统判定：beat.task.result 是空的。result 必须写清这一拍具体交出什么、拒绝之后改谈什么、或换到什么新事，不能留空，也不能写「给一个交代」这类空话。";
+  "系统判定：beat.tasks 里有 result 是空的。每一项的 result 都必须写清那个人自己这一拍具体拿到或失去什么、拒绝之后改谈什么、或换到什么新事，不能留空，也不能写「给一个交代」这类空话。";
 
 const DIRECTOR_KEY_RETRY =
   "系统判定：beat.repeatKey 是空的。repeatKey 必须写 4–8 字，同一件事一直用同一个标签，换新诉求才换标签；没有它，本场的防重复就失效。";
 
 const DIRECTOR_LAND_RETRY =
-  "系统判定：这一拍已经是同一个诉求的第三拍，outcome 却还是 shift。同一个诉求进入第三拍之前必须落到 give 或 refuse：要么让她真的交出一样具体的东西，要么明确拒绝并说清之后改谈什么；不许再用 shift 把话题挪开。";
+  "系统判定：这一拍已经是同一个诉求的第三拍，tasks 里还有 outcome=shift。同一个诉求进入第三拍之前必须落到 give 或 refuse：每一项都要写那个人真的交出一样具体的东西，或明确拒绝并说清之后改谈什么；不许再用 shift 把话题挪开。";
 
 const DIRECTOR_TOPIC_RETRY =
   "系统判定：这一拍的 repeatKey 在本场已经给过结果（give 或 refuse），这一拍又把它捡回来。已经落地过的诉求不许再追：必须换新诉求或 shift，repeatKey 必须换新标签，change 必须是新的状态变化。";
 
 const DIRECTOR_CHANGE_RETRY =
   "系统判定：这一拍的 change 和【本场已经落地的改变】里的某一条几乎一样，等于换词重复。change 必须写一个状态真的变了的改变：谁得到了什么、谁失去了什么、谁改了口、谁做了之前没做过的事。只换说法、换情绪、换人称不算。";
+
+const DIRECTOR_TASKS_SAME_RETRY =
+  "系统判定：beat.tasks 里两个人的 want 是同一件事换说法。两个同场人物各有自己的诉求时，两项必须不同，方向可以相反（一个人要拉，另一个人可以拆；一个人要争，另一个人可以让）；如果这一拍只有一件事，就只给一个 task，另一个人不要写进 tasks。";
+
+const DIRECTOR_WITNESS_RETRY =
+  "系统判定：beat.tasks 里有人物只想当见证、递水、在旁边看或替别人传话。这样的人不该进 tasks：每一项 want 都必须是那个人自己想要的，每一项 result 都必须是那个人自己拿到或失去的。要么给他一件自己的事，要么这一拍就别让他出手。";
 
 function honorsOutcome(task: BeatTask, output: CharacterOutput): boolean {
   if (task.outcome === "give") {
@@ -404,7 +434,11 @@ async function runDirector(
           ).length
         : 0;
       const wantRatio = previousWants.reduce(
-        (best, want) => Math.max(best, repetitionRatio(beat.task.want, want)),
+        (best, want) =>
+          Math.max(
+            best,
+            ...beat.tasks.map((task) => repetitionRatio(task.want, want)),
+          ),
         0,
       );
       const changeRatio = input.ledger.facts
@@ -431,7 +465,7 @@ async function runDirector(
         sameLabel(previousKey, beat.repeatKey);
 
       const issues: string[] = [];
-      if (beat.task.result === "") {
+      if (beat.tasks.some((task) => task.result === "")) {
         issues.push(DIRECTOR_RESULT_RETRY);
       }
       if (beat.repeatKey === "") {
@@ -440,7 +474,7 @@ async function runDirector(
       if (keyUses >= 2) {
         issues.push(DIRECTOR_REPEAT_RETRY);
       }
-      if (keyUses >= 2 && beat.task.outcome === "shift") {
+      if (keyUses >= 2 && beat.tasks.some((task) => task.outcome === "shift")) {
         issues.push(DIRECTOR_LAND_RETRY);
       }
       if (followsLanded || landedKeyUsed) {
@@ -452,6 +486,19 @@ async function runDirector(
       if (wantRatio >= 0.6 && keyUses < 2) {
         issues.push(DIRECTOR_REPEAT_RETRY);
       }
+      if (
+        beat.tasks.length === 2 &&
+        repetitionRatio(beat.tasks[0].want, beat.tasks[1].want) >= 0.6
+      ) {
+        issues.push(DIRECTOR_TASKS_SAME_RETRY);
+      }
+      if (
+        beat.tasks.some((task) =>
+          /见证|递水|旁观|看客|传话|旁白/.test(task.want),
+        )
+      ) {
+        issues.push(DIRECTOR_WITNESS_RETRY);
+      }
 
       if (issues.length > 0 && correction === null) {
         correction = [...new Set(issues)].join("\n\n");
@@ -459,7 +506,7 @@ async function runDirector(
       }
       if (beat.repeatKey === "") {
         // 模型两次都漏了标签：用 want 前缀兜一个，至少让后面的防重复有得比。
-        beat.repeatKey = beat.task.want.slice(0, 8);
+        beat.repeatKey = beat.tasks[0].want.slice(0, 8);
       }
       return beat;
     } catch (error) {
@@ -696,8 +743,8 @@ export async function runTurn(input: RunTurnInput): Promise<RunTurnResult> {
   const characters: CharacterRun[] = [];
   const charactersStarted = Date.now();
   if (beat !== null) {
-    for (const id of beat.who) {
-      characters.push(await runCharacter(input, id, beat.task, failures));
+    for (const task of beat.tasks) {
+      characters.push(await runCharacter(input, task.id, task, failures));
     }
   }
   const charactersMs = Date.now() - charactersStarted;
