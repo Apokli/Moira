@@ -27,6 +27,16 @@ import {
   type LibraryCharacter,
 } from "@/lib/character-library";
 import {
+  BRIEF_EMPTY_ERROR,
+  BRIEF_PLACEHOLDER,
+  BRIEF_TOO_SHORT_HINT,
+  applyBriefPatch,
+  emptyGenerateFields,
+  isBriefTooShort,
+  requestBriefFields,
+} from "@/lib/character-brief";
+import {
+  CHARACTER_BRIEF_MAX_LENGTH,
   CHARACTER_FIELDS,
   type CharacterField,
 } from "@/lib/character-fields";
@@ -747,6 +757,14 @@ export default function CreatePage() {
   >({});
   const [librarySaved, setLibrarySaved] = useState<Record<string, boolean>>({});
   const [libraryFlashId, setLibraryFlashId] = useState<string | null>(null);
+  // 一句话设定只活在这张表单里，不进 bible、不进草稿；按人物 id 分开存。
+  const [briefs, setBriefs] = useState<Record<string, string>>({});
+  const [briefGenerating, setBriefGenerating] = useState<
+    Record<string, boolean>
+  >({});
+  const [briefErrors, setBriefErrors] = useState<
+    Record<string, string | null>
+  >({});
 
   // 挂载后再读存储，避免服务端渲染与客户端生成的 id 不一致。
   useEffect(() => {
@@ -993,7 +1011,91 @@ export default function CreatePage() {
       next.delete(id);
       return next;
     });
+    // 一句话设定只属于这张卡，删卡时一起丢掉。
+    setBriefs((previous) => {
+      if (!(id in previous)) {
+        return previous;
+      }
+      const next = { ...previous };
+      delete next[id];
+      return next;
+    });
+    setBriefErrors((previous) => {
+      if (!(id in previous)) {
+        return previous;
+      }
+      const next = { ...previous };
+      delete next[id];
+      return next;
+    });
     markDirty();
+  }
+
+  function updateCharacterBrief(id: string, value: string) {
+    setBriefs((previous) => ({ ...previous, [id]: value }));
+    setBriefErrors((previous) =>
+      previous[id] ? { ...previous, [id]: null } : previous,
+    );
+  }
+
+  /** 懒人路径：只补空栏，不覆盖已填，也不写进 bible / 草稿。 */
+  async function generateCharacterFromBrief(character: Character) {
+    const id = character.id;
+    if (briefGenerating[id]) {
+      return;
+    }
+    const snippet = (briefs[id] ?? "")
+      .trim()
+      .slice(0, CHARACTER_BRIEF_MAX_LENGTH);
+    if (isBriefTooShort(snippet)) {
+      return;
+    }
+
+    const emptyFields = emptyGenerateFields(character);
+    if (emptyFields.length === 0) {
+      setBriefErrors((previous) => ({
+        ...previous,
+        [id]: BRIEF_EMPTY_ERROR,
+      }));
+      return;
+    }
+
+    setBriefGenerating((previous) => ({ ...previous, [id]: true }));
+    setBriefErrors((previous) => ({ ...previous, [id]: null }));
+    try {
+      const patch = await requestBriefFields(character, snippet, emptyFields);
+      setBible((previous) =>
+        previous
+          ? {
+              ...previous,
+              characters: previous.characters.map((item) =>
+                item.id === id ? applyBriefPatch(item, patch) : item,
+              ),
+            }
+          : previous,
+      );
+      const filled = Object.keys(patch);
+      if (filled.length > 0) {
+        setErrors((previous) =>
+          Object.fromEntries(
+            Object.entries(previous).filter(
+              ([key]) =>
+                !filled.some(
+                  (field) => key === `characters.${id}.${field}`,
+                ),
+            ),
+          ),
+        );
+      }
+      markDirty();
+    } catch (error) {
+      setBriefErrors((previous) => ({
+        ...previous,
+        [id]: errorText(error, "生成失败，请再试一次。"),
+      }));
+    } finally {
+      setBriefGenerating((previous) => ({ ...previous, [id]: false }));
+    }
   }
 
   function saveToLibrary(character: Character) {
@@ -1016,6 +1118,10 @@ export default function CreatePage() {
         likes: character.likes,
         weaknesses: character.weaknesses,
         secrets: character.secrets,
+        // 一句话设定只随「存进人物库」这个显式动作进入人物库。
+        ...(briefs[character.id] !== undefined
+          ? { brief: briefs[character.id] }
+          : {}),
       });
       refreshLibrary();
       // 记住库里的 id：之后再存就是覆盖同一条，而不是新增。
@@ -1085,6 +1191,11 @@ export default function CreatePage() {
         : previous,
     );
     markDirty();
+    setBriefs((previous) => ({
+      ...previous,
+      [target.id]: entry.brief ?? "",
+    }));
+    setBriefErrors((previous) => ({ ...previous, [target.id]: null }));
     setErrors((previous) =>
       Object.fromEntries(
         Object.entries(previous).filter(
@@ -1961,6 +2072,9 @@ export default function CreatePage() {
           {characters.map((character, index) => {
             const isCollapsed = collapsed.has(character.id);
             const heading = characterLabel(character, index);
+            const brief = briefs[character.id] ?? "";
+            const briefBusy = briefGenerating[character.id] === true;
+            const briefTooShort = isBriefTooShort(brief);
             return (
               <article
                 key={character.id}
@@ -2043,6 +2157,65 @@ export default function CreatePage() {
                     id={`character-body-${character.id}`}
                     className="space-y-4 border-t border-line px-4 py-4"
                   >
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                        <label
+                          htmlFor={fieldId(
+                            `characters.${character.id}.brief`,
+                          )}
+                          className="text-sm text-ink/90"
+                        >
+                          一句话设定
+                        </label>
+                        <span
+                          className="shrink-0 text-[0.7rem] text-muted"
+                          aria-hidden="true"
+                        >
+                          {brief.length}/{CHARACTER_BRIEF_MAX_LENGTH}
+                        </span>
+                      </div>
+                      <textarea
+                        id={fieldId(`characters.${character.id}.brief`)}
+                        aria-label="一句话设定"
+                        rows={2}
+                        value={brief}
+                        maxLength={CHARACTER_BRIEF_MAX_LENGTH}
+                        placeholder={BRIEF_PLACEHOLDER}
+                        onChange={(event) =>
+                          updateCharacterBrief(
+                            character.id,
+                            event.target.value,
+                          )
+                        }
+                        className={`${fieldClassName(false)} mt-1 resize-y`}
+                      />
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void generateCharacterFromBrief(character);
+                          }}
+                          disabled={briefTooShort || briefBusy}
+                          className="flex min-h-[44px] items-center justify-center rounded-md border border-accent/70 bg-accent/10 px-4 text-sm text-accent transition-colors hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {briefBusy ? "正在生成…" : "按这句话补全人物"}
+                        </button>
+                        {briefTooShort ? (
+                          <p className="text-xs leading-relaxed text-muted">
+                            {BRIEF_TOO_SHORT_HINT}
+                          </p>
+                        ) : null}
+                      </div>
+                      {briefErrors[character.id] ? (
+                        <p
+                          role="alert"
+                          className="mt-2 text-sm text-red-300"
+                        >
+                          {briefErrors[character.id]}
+                        </p>
+                      ) : null}
+                    </div>
+
                     <Field
                       id={fieldId(`characters.${character.id}.name`)}
                       label="名字"

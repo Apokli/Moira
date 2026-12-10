@@ -16,12 +16,19 @@ import AdviceDialog from "@/components/AdviceDialog";
 import { useCharacterLibrary } from "@/components/CharacterLibraryContext";
 import CharacterThumbnail from "@/components/CharacterThumbnail";
 import {
+  BRIEF_EMPTY_ERROR,
+  applyBriefPatch,
+  emptyGenerateFields,
+  isBriefTooShort,
+  readApiError,
+  requestBriefFields,
+} from "@/lib/character-brief";
+import {
   CHARACTER_BRIEF_MAX_LENGTH,
   CHARACTER_FIELDS,
   CHARACTER_FIELD_KEYS,
   CHARACTER_FIELD_LIMITS,
   type CharacterField,
-  type CharacterGenerateField,
 } from "@/lib/character-fields";
 import {
   compressImageFile,
@@ -116,54 +123,6 @@ function readSuggestedFields(
     }
   }
   return result;
-}
-
-function readError(payload: unknown): string | null {
-  if (
-    typeof payload === "object" &&
-    payload !== null &&
-    "error" in payload &&
-    typeof (payload as { error?: unknown }).error === "string"
-  ) {
-    return (payload as { error: string }).error;
-  }
-  return null;
-}
-
-/** 只读取生成模式返回的名字 / 性别 / 六栏。 */
-function readGeneratedPatch(
-  raw: unknown,
-  fields: readonly CharacterGenerateField[],
-): Partial<Record<CharacterGenerateField, string>> {
-  if (typeof raw !== "object" || raw === null) {
-    return {};
-  }
-  const record = raw as Record<string, unknown>;
-  const patch: Partial<Record<CharacterGenerateField, string>> = {};
-  for (const field of fields) {
-    const value = record[field];
-    if (typeof value !== "string") {
-      continue;
-    }
-    if (field === "name") {
-      const name = value.trim().slice(0, WORLD_LIMITS.characterName);
-      if (name !== "") {
-        patch.name = name;
-      }
-      continue;
-    }
-    if (field === "gender") {
-      if (value === "female" || value === "male") {
-        patch.gender = value;
-      }
-      continue;
-    }
-    const text = value.trim();
-    if (text !== "") {
-      patch[field] = text.slice(0, CHARACTER_FIELD_LIMITS[field]);
-    }
-  }
-  return patch;
 }
 
 const fieldClass =
@@ -472,7 +431,7 @@ export default function CharactersPage() {
   }
 
   const briefText = form?.brief.trim() ?? "";
-  const briefTooShort = briefText.length < 4;
+  const briefTooShort = isBriefTooShort(briefText);
 
   /**
    * 懒人路径：只补当前为空的栏位；已填的一个字都不动，也不自动保存。
@@ -483,83 +442,23 @@ export default function CharactersPage() {
       return;
     }
     const snippet = form.brief.trim().slice(0, CHARACTER_BRIEF_MAX_LENGTH);
-    if (snippet.length < 4) {
+    if (isBriefTooShort(snippet)) {
       return;
     }
 
-    const emptyFields: CharacterGenerateField[] = [];
-    if (form.name.trim() === "") {
-      emptyFields.push("name");
-    }
-    if (form.gender === "") {
-      emptyFields.push("gender");
-    }
-    for (const field of CHARACTER_FIELD_KEYS) {
-      if (form[field].trim() === "") {
-        emptyFields.push(field);
-      }
-    }
+    const emptyFields = emptyGenerateFields(form);
     if (emptyFields.length === 0) {
-      setBriefError("每一栏都写好了，不用再生成。");
+      setBriefError(BRIEF_EMPTY_ERROR);
       return;
     }
 
     setGeneratingBrief(true);
     setBriefError(null);
     try {
-      const response = await fetch("/api/polish", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          character: {
-            name: form.name,
-            gender: form.gender,
-            personality: form.personality,
-            looks: form.looks,
-            abilities: form.abilities,
-            likes: form.likes,
-            weaknesses: form.weaknesses,
-            secrets: form.secrets,
-          },
-          fields: emptyFields,
-          brief: snippet,
-        }),
-      });
-      const payload: unknown = await response.json().catch(() => null);
-      if (!response.ok) {
-        throw new Error(readError(payload) ?? "生成失败，请再试一次。");
-      }
-
-      const rawFields =
-        typeof payload === "object" &&
-        payload !== null &&
-        "fields" in payload
-          ? (payload as { fields: unknown }).fields
-          : {};
-      const patch = readGeneratedPatch(rawFields, emptyFields);
-      if (Object.keys(patch).length === 0) {
-        throw new Error("模型没有给出可用的设定，请再试一次。");
-      }
-
-      setForm((previous) => {
-        if (!previous) {
-          return previous;
-        }
-        const next = { ...previous };
-        if (patch.name !== undefined && next.name.trim() === "") {
-          next.name = patch.name;
-        }
-        if (patch.gender !== undefined && next.gender === "") {
-          next.gender = patch.gender as Gender;
-        }
-        for (const field of CHARACTER_FIELD_KEYS) {
-          const value = patch[field];
-          if (value !== undefined && next[field].trim() === "") {
-            next[field] = value;
-          }
-        }
-        return next;
-      });
+      const patch = await requestBriefFields(form, snippet, emptyFields);
+      setForm((previous) =>
+        previous ? applyBriefPatch(previous, patch) : previous,
+      );
     } catch (error) {
       setBriefError(messageOf(error, "生成失败，请再试一次。"));
     } finally {
@@ -636,7 +535,7 @@ export default function CharactersPage() {
         return;
       }
       if (!response.ok) {
-        throw new Error(readError(payload) ?? "补全失败，请再试一次。");
+        throw new Error(readApiError(payload) ?? "补全失败，请再试一次。");
       }
 
       const fields =
