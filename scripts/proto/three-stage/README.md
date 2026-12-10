@@ -47,7 +47,7 @@ fake 上游联调时，先在外部进程环境里设置 `MOIRA_LLM=compat`、`M
 - 导演与角色都知道「玩家控制的是谁」：玩家原话里的「我」就是主角；主角不写进 `beat.who`，也不由角色 agent 代演。
 - `update` 必须带非空 `place` / `time`：第一回合从第一个场景推断，之后沿用上一回合，只有玩家明确移动或快进才改。为空会重试；玩家移动了而 `place` 没变也会重试一次，仍不行则沿用旧值并在 `violations` 记 `place-empty` / `player-move-ignored`。
 - 导演必须照办玩家的移动命令；人物不得用身体阻挡主角离开或前进。
-- 导演输出 `repeatKey`（4–8 字诉求标签），同一诉求最多出现两次；第三次先重试一次要求给结果，仍重复则接受并记 `director-repeat`。`task.want` 的字符重合度另按 `directorRepeat` 统计。
+- 导演输出 `repeatKey`（4–8 字诉求标签），同一诉求最多出现两次；第三次先重试一次要求给结果，仍重复则接受并记 `director-repeat`。`task.want` 的字符重合度另按 `directorRepeat` 统计。`repeatKey` 为空会重试一次，仍为空则用 `task.want` 前 8 字兜底，保证后续防重复有得比。
 - 导演输入带「本场已经落地的改变」（账本最近 8 条 `facts`）；新 `change` 与其中任一条重合 ≥ 0.6 会重试一次，要求写成真的状态变化。
 - 每拍必须有 `task.outcome`（`give` / `refuse` / `shift`）与写清具体内容的 `task.result`。同一诉求的第三拍必须是 `give` 或 `refuse`；已经给过结果的 `repeatKey` 不许再捡回来，必须换新诉求或 `shift`。
 - 角色输入带 `task.outcome` / `task.result`，输出必须兑现：`give` → `gives` 非空，`refuse` → `refuses` 非空，`shift` → `action` 里能看出换了新事；没兑现会重试一次。

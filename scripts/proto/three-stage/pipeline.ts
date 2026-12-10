@@ -338,6 +338,9 @@ const DIRECTOR_REPEAT_RETRY =
 const DIRECTOR_RESULT_RETRY =
   "系统判定：beat.task.result 是空的。result 必须写清这一拍具体交出什么、拒绝之后改谈什么、或换到什么新事，不能留空，也不能写「给一个交代」这类空话。";
 
+const DIRECTOR_KEY_RETRY =
+  "系统判定：beat.repeatKey 是空的。repeatKey 必须写 4–8 字，同一件事一直用同一个标签，换新诉求才换标签；没有它，本场的防重复就失效。";
+
 const DIRECTOR_LAND_RETRY =
   "系统判定：这一拍已经是同一个诉求的第三拍，outcome 却还是 shift。同一个诉求进入第三拍之前必须落到 give 或 refuse：要么让她真的交出一样具体的东西，要么明确拒绝并说清之后改谈什么；不许再用 shift 把话题挪开。";
 
@@ -431,6 +434,9 @@ async function runDirector(
       if (beat.task.result === "") {
         issues.push(DIRECTOR_RESULT_RETRY);
       }
+      if (beat.repeatKey === "") {
+        issues.push(DIRECTOR_KEY_RETRY);
+      }
       if (keyUses >= 2) {
         issues.push(DIRECTOR_REPEAT_RETRY);
       }
@@ -450,6 +456,10 @@ async function runDirector(
       if (issues.length > 0 && correction === null) {
         correction = [...new Set(issues)].join("\n\n");
         continue;
+      }
+      if (beat.repeatKey === "") {
+        // 模型两次都漏了标签：用 want 前缀兜一个，至少让后面的防重复有得比。
+        beat.repeatKey = beat.task.want.slice(0, 8);
       }
       return beat;
     } catch (error) {
