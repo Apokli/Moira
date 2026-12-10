@@ -20,12 +20,18 @@ const POLISH_RETRY =
 export function polishMissingMessage(error: Error): string {
   const missing = (error as { missingFields?: unknown }).missingFields;
   if (Array.isArray(missing) && missing.length > 0) {
-    const labels = missing.map((field) =>
-      typeof field === "string" && field in CHARACTER_FIELD_BY_KEY
+    const labels = missing.map((field) => {
+      if (field === "name") {
+        return "名字";
+      }
+      if (field === "gender") {
+        return "性别";
+      }
+      return typeof field === "string" && field in CHARACTER_FIELD_BY_KEY
         ? CHARACTER_FIELD_BY_KEY[field as keyof typeof CHARACTER_FIELD_BY_KEY]
             .label
-        : String(field),
-    );
+        : String(field);
+    });
     return `上一次少了这些字段：${labels.join("、")}，请补齐。`;
   }
   return POLISH_RETRY;

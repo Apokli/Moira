@@ -1,10 +1,13 @@
 import { NextResponse } from "next/server";
 
 import {
+  CHARACTER_BRIEF_MAX_LENGTH,
   CHARACTER_FIELD_KEYS,
   CHARACTER_FIELD_LIMITS,
+  CHARACTER_GENERATE_KEYS,
   isCharacterField,
   type CharacterField,
+  type CharacterGenerateField,
 } from "@/lib/character-fields";
 import { attemptsOf, LlmError, playerMessage } from "@/lib/llm/errors";
 import { generatePolish } from "@/lib/llm/polish-generate";
@@ -45,23 +48,36 @@ function readGender(value: unknown): Gender {
   return value === "female" || value === "male" ? value : "";
 }
 
-function readFields(raw: unknown): CharacterField[] | null {
+function isGenerateField(value: unknown): value is CharacterGenerateField {
+  return (
+    value === "name" ||
+    value === "gender" ||
+    isCharacterField(value)
+  );
+}
+
+function readFields(
+  raw: unknown,
+  generate: boolean,
+): CharacterGenerateField[] | null {
+  const all = generate ? CHARACTER_GENERATE_KEYS : CHARACTER_FIELD_KEYS;
   if (raw === undefined) {
-    return [...CHARACTER_FIELD_KEYS];
+    return [...all];
   }
   if (!Array.isArray(raw)) {
     return null;
   }
   if (raw.length === 0) {
-    return [...CHARACTER_FIELD_KEYS];
+    return [...all];
   }
-  const fields: CharacterField[] = [];
+  const fields: CharacterGenerateField[] = [];
   for (const item of raw) {
-    if (!isCharacterField(item)) {
+    if (generate ? !isGenerateField(item) : !isCharacterField(item)) {
       return null;
     }
-    if (!fields.includes(item)) {
-      fields.push(item);
+    const field = item as CharacterGenerateField;
+    if (!fields.includes(field)) {
+      fields.push(field);
     }
   }
   return fields;
@@ -101,14 +117,28 @@ export async function POST(request: Request) {
     secrets: readText(rawCharacter, "secrets"),
   };
 
+  const rawBrief = "brief" in body ? body.brief : undefined;
+  if (rawBrief !== undefined && typeof rawBrief !== "string") {
+    return json({ error: "brief 必须是字符串。" }, 400);
+  }
+  const brief =
+    typeof rawBrief === "string"
+      ? rawBrief.trim().slice(0, CHARACTER_BRIEF_MAX_LENGTH)
+      : "";
+  const generate = brief !== "";
+
   if (
+    !generate &&
     character.name === "" &&
     CHARACTER_FIELD_KEYS.every((field) => character[field] === "")
   ) {
     return json({ error: EMPTY_CHARACTER }, 400);
   }
 
-  const fields = readFields("fields" in body ? body.fields : undefined);
+  const fields = readFields(
+    "fields" in body ? body.fields : undefined,
+    generate,
+  );
   if (fields === null) {
     return json({ error: "fields 里有不认识的字段名。" }, 400);
   }
@@ -122,7 +152,12 @@ export async function POST(request: Request) {
   const duration = () => Date.now() - startedAt;
 
   try {
-    const result = await generatePolish(character, fields, direction);
+    const result = await generatePolish(
+      character,
+      fields,
+      direction,
+      generate ? brief : undefined,
+    );
     console.info(
       `[api/polish] provider=${result.provider} status=200 attempts=${result.attempts} fields=${Object.keys(result.fields).length} ms=${duration()}`,
     );

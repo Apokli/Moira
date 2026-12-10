@@ -2,7 +2,10 @@ import {
   CHARACTER_FIELD_LIMITS,
   type CharacterField,
 } from "@/lib/character-fields";
-import type { PolishCharacter } from "@/lib/llm/polish-prompt";
+import type {
+  PolishCharacter,
+  PolishField,
+} from "@/lib/llm/polish-prompt";
 
 const MOCK_SUFFIX: Record<CharacterField, string> = {
   personality: "白天在旧城替人跑腿，晚上守着一间没人来的铺子，话少，先看人的手。",
@@ -19,10 +22,20 @@ const MOCK_SUFFIX: Record<CharacterField, string> = {
  */
 export function buildMockPolish(
   character: PolishCharacter,
-  fields: readonly CharacterField[],
-): Record<CharacterField, string> {
-  const result = {} as Record<CharacterField, string>;
+  fields: readonly PolishField[],
+  brief?: string,
+): Partial<Record<PolishField, string>> {
+  const result: Partial<Record<PolishField, string>> = {};
+  const hintedMale = (brief ?? "").includes("男");
   for (const field of fields) {
+    if (field === "name") {
+      result.name = character.name.trim() || "林见夏";
+      continue;
+    }
+    if (field === "gender") {
+      result.gender = character.gender || (hintedMale ? "male" : "female");
+      continue;
+    }
     const value = character[field].trim().replace(/[。！？!?；;，,、\s]+$/, "");
     const suffix = MOCK_SUFFIX[field];
     const limit = CHARACTER_FIELD_LIMITS[field];

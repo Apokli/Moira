@@ -16,10 +16,12 @@ import AdviceDialog from "@/components/AdviceDialog";
 import { useCharacterLibrary } from "@/components/CharacterLibraryContext";
 import CharacterThumbnail from "@/components/CharacterThumbnail";
 import {
+  CHARACTER_BRIEF_MAX_LENGTH,
   CHARACTER_FIELDS,
   CHARACTER_FIELD_KEYS,
   CHARACTER_FIELD_LIMITS,
   type CharacterField,
+  type CharacterGenerateField,
 } from "@/lib/character-fields";
 import {
   compressImageFile,
@@ -64,6 +66,7 @@ interface EditorForm extends Record<CharacterField, string> {
   id?: string;
   name: string;
   gender: Gender;
+  brief: string;
   image?: string | null;
 }
 
@@ -71,6 +74,7 @@ function emptyForm(): EditorForm {
   return {
     name: "",
     gender: "",
+    brief: "",
     personality: "",
     looks: "",
     abilities: "",
@@ -85,6 +89,7 @@ function formFor(entry: LibraryCharacter): EditorForm {
     id: entry.id,
     name: entry.name,
     gender: entry.gender,
+    brief: entry.brief ?? "",
     personality: entry.personality,
     looks: entry.looks,
     abilities: entry.abilities,
@@ -125,6 +130,42 @@ function readError(payload: unknown): string | null {
   return null;
 }
 
+/** 只读取生成模式返回的名字 / 性别 / 六栏。 */
+function readGeneratedPatch(
+  raw: unknown,
+  fields: readonly CharacterGenerateField[],
+): Partial<Record<CharacterGenerateField, string>> {
+  if (typeof raw !== "object" || raw === null) {
+    return {};
+  }
+  const record = raw as Record<string, unknown>;
+  const patch: Partial<Record<CharacterGenerateField, string>> = {};
+  for (const field of fields) {
+    const value = record[field];
+    if (typeof value !== "string") {
+      continue;
+    }
+    if (field === "name") {
+      const name = value.trim().slice(0, WORLD_LIMITS.characterName);
+      if (name !== "") {
+        patch.name = name;
+      }
+      continue;
+    }
+    if (field === "gender") {
+      if (value === "female" || value === "male") {
+        patch.gender = value;
+      }
+      continue;
+    }
+    const text = value.trim();
+    if (text !== "") {
+      patch[field] = text.slice(0, CHARACTER_FIELD_LIMITS[field]);
+    }
+  }
+  return patch;
+}
+
 const fieldClass =
   "mt-1 w-full rounded-md border border-line bg-canvas px-3 py-2 text-[0.95rem] leading-relaxed text-ink placeholder:text-muted/60 focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none";
 
@@ -159,6 +200,8 @@ export default function CharactersPage() {
   const [direction, setDirection] = useState("");
   const [polishing, setPolishing] = useState(false);
   const [polishError, setPolishError] = useState<string | null>(null);
+  const [generatingBrief, setGeneratingBrief] = useState(false);
+  const [briefError, setBriefError] = useState<string | null>(null);
 
   const editorHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const exportRef = useRef<HTMLTextAreaElement | null>(null);
@@ -213,6 +256,8 @@ export default function CharactersPage() {
     setSuggestions({});
     setFormError(null);
     setListError(null);
+    setBriefError(null);
+    setGeneratingBrief(false);
     clearImageState();
     setDeleteId(null);
     focusEditor();
@@ -224,6 +269,8 @@ export default function CharactersPage() {
     setSuggestions({});
     setFormError(null);
     setListError(null);
+    setBriefError(null);
+    setGeneratingBrief(false);
     setUrlInput(entry.image && isHttpImageUrl(entry.image) ? entry.image : "");
     setFailedUrl(null);
     setImageError(null);
@@ -237,6 +284,8 @@ export default function CharactersPage() {
     setForm(null);
     setSuggestions({});
     setFormError(null);
+    setBriefError(null);
+    setGeneratingBrief(false);
     clearImageState();
   }
 
@@ -272,6 +321,7 @@ export default function CharactersPage() {
         weaknesses: form.weaknesses,
         secrets: form.secrets,
         image: form.image,
+        brief: form.brief,
       });
       refresh();
       cancelEditor();
@@ -421,12 +471,108 @@ export default function CharactersPage() {
     setImageError(IMAGE_URL_FAILED_MESSAGE);
   }
 
+  const briefText = form?.brief.trim() ?? "";
+  const briefTooShort = briefText.length < 4;
+
+  /**
+   * 懒人路径：只补当前为空的栏位；已填的一个字都不动，也不自动保存。
+   * 请求里的 fields 由客户端算好，不需要方向弹窗。
+   */
+  async function generateFromBrief() {
+    if (!form || generatingBrief) {
+      return;
+    }
+    const snippet = form.brief.trim().slice(0, CHARACTER_BRIEF_MAX_LENGTH);
+    if (snippet.length < 4) {
+      return;
+    }
+
+    const emptyFields: CharacterGenerateField[] = [];
+    if (form.name.trim() === "") {
+      emptyFields.push("name");
+    }
+    if (form.gender === "") {
+      emptyFields.push("gender");
+    }
+    for (const field of CHARACTER_FIELD_KEYS) {
+      if (form[field].trim() === "") {
+        emptyFields.push(field);
+      }
+    }
+    if (emptyFields.length === 0) {
+      setBriefError("每一栏都写好了，不用再生成。");
+      return;
+    }
+
+    setGeneratingBrief(true);
+    setBriefError(null);
+    try {
+      const response = await fetch("/api/polish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          character: {
+            name: form.name,
+            gender: form.gender,
+            personality: form.personality,
+            looks: form.looks,
+            abilities: form.abilities,
+            likes: form.likes,
+            weaknesses: form.weaknesses,
+            secrets: form.secrets,
+          },
+          fields: emptyFields,
+          brief: snippet,
+        }),
+      });
+      const payload: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(readError(payload) ?? "生成失败，请再试一次。");
+      }
+
+      const rawFields =
+        typeof payload === "object" &&
+        payload !== null &&
+        "fields" in payload
+          ? (payload as { fields: unknown }).fields
+          : {};
+      const patch = readGeneratedPatch(rawFields, emptyFields);
+      if (Object.keys(patch).length === 0) {
+        throw new Error("模型没有给出可用的设定，请再试一次。");
+      }
+
+      setForm((previous) => {
+        if (!previous) {
+          return previous;
+        }
+        const next = { ...previous };
+        if (patch.name !== undefined && next.name.trim() === "") {
+          next.name = patch.name;
+        }
+        if (patch.gender !== undefined && next.gender === "") {
+          next.gender = patch.gender as Gender;
+        }
+        for (const field of CHARACTER_FIELD_KEYS) {
+          const value = patch[field];
+          if (value !== undefined && next[field].trim() === "") {
+            next[field] = value;
+          }
+        }
+        return next;
+      });
+    } catch (error) {
+      setBriefError(messageOf(error, "生成失败，请再试一次。"));
+    } finally {
+      setGeneratingBrief(false);
+    }
+  }
+
   const canPolishAll =
     form !== null &&
     (form.name.trim() !== "" || form.personality.trim() !== "");
 
   function openPolishAll() {
-    if (!form || !canPolishAll || polishing) {
+    if (!form || !canPolishAll || polishing || generatingBrief) {
       return;
     }
     setPolishError(null);
@@ -438,7 +584,7 @@ export default function CharactersPage() {
   }
 
   function openPolishField(field: CharacterField) {
-    if (!form || polishing) {
+    if (!form || polishing || generatingBrief) {
       return;
     }
     // 该字段和名字都空时禁用。
@@ -455,7 +601,7 @@ export default function CharactersPage() {
   }
 
   async function submitPolish() {
-    if (!form || polishTarget === null || polishing) {
+    if (!form || polishTarget === null || polishing || generatingBrief) {
       return;
     }
     const target = polishTarget;
@@ -625,7 +771,7 @@ export default function CharactersPage() {
             <button
               type="button"
               onClick={openPolishAll}
-              disabled={!canPolishAll || polishing}
+              disabled={!canPolishAll || polishing || generatingBrief}
               title={canPolishAll ? undefined : "先写名字或身份，再让 AI 补"}
               className="flex min-h-[44px] items-center justify-center rounded-md border border-accent/60 bg-accent/10 px-4 text-sm text-accent transition-colors hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
             >
@@ -697,6 +843,50 @@ export default function CharactersPage() {
           ) : null}
 
           <form onSubmit={handleSave} className="mt-4 space-y-4" noValidate>
+            <div>
+              <label
+                htmlFor="character-brief"
+                className="text-sm text-ink/90"
+              >
+                一句话设定
+              </label>
+              <textarea
+                id="character-brief"
+                aria-label="一句话设定"
+                rows={2}
+                value={form.brief}
+                maxLength={CHARACTER_BRIEF_MAX_LENGTH}
+                onChange={(event) => {
+                  updateField("brief", event.target.value);
+                  setBriefError(null);
+                }}
+                className={fieldClass}
+                placeholder="一句话说清这个人：多大、干什么的、什么样子、什么脾气"
+              />
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void generateFromBrief();
+                  }}
+                  disabled={briefTooShort || generatingBrief || polishing}
+                  className="flex min-h-[44px] items-center justify-center rounded-md border border-accent/70 bg-accent/10 px-4 text-sm text-accent transition-colors hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {generatingBrief ? "正在生成…" : "按这句话补全人物"}
+                </button>
+                {briefTooShort ? (
+                  <p className="text-xs leading-relaxed text-muted">
+                    先写一句话
+                  </p>
+                ) : null}
+              </div>
+              {briefError ? (
+                <p role="alert" className="mt-2 text-sm text-red-300">
+                  {briefError}
+                </p>
+              ) : null}
+            </div>
+
             <div className="grid gap-4 min-[480px]:grid-cols-2">
               <div className="min-w-0">
                 <label
@@ -742,7 +932,7 @@ export default function CharactersPage() {
               const field = item.field;
               const fieldEmpty = form[field].trim() === "";
               const fieldPolishDisabled =
-                polishing || (fieldEmpty && form.name.trim() === "");
+                polishing || generatingBrief || (fieldEmpty && form.name.trim() === "");
               return (
                 <div key={field}>
                   <div className="flex flex-wrap items-center justify-between gap-2">

@@ -81,6 +81,18 @@ export const CHARACTER_FIELD_KEYS: readonly CharacterField[] = CHARACTER_FIELDS.
   (item) => item.field,
 );
 
+/** 懒人路径的一句话设定，只存在人物库里，不进 bible / 会话。 */
+export const CHARACTER_BRIEF_MAX_LENGTH = 300;
+
+/** 按一句话生成时可以补的栏位：八栏里再加上名字和性别。 */
+export const CHARACTER_GENERATE_KEYS = [
+  "name",
+  "gender",
+  ...CHARACTER_FIELD_KEYS,
+] as const;
+
+export type CharacterGenerateField = (typeof CHARACTER_GENERATE_KEYS)[number];
+
 export const CHARACTER_FIELD_BY_KEY: Record<CharacterField, CharacterFieldSpec> =
   Object.fromEntries(
     CHARACTER_FIELDS.map((item) => [item.field, item]),

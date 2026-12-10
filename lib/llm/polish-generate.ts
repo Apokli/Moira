@@ -1,29 +1,30 @@
-import {
-  CHARACTER_FIELD_LIMITS,
-  type CharacterField,
-} from "@/lib/character-fields";
+import { CHARACTER_FIELD_LIMITS } from "@/lib/character-fields";
 import { fetchCompatPolish } from "@/lib/llm/compat";
 import { attemptsOf, LlmError } from "@/lib/llm/errors";
 import { buildMockPolish } from "@/lib/llm/polish-mock";
-import type { PolishCharacter } from "@/lib/llm/polish-prompt";
+import type {
+  PolishCharacter,
+  PolishField,
+} from "@/lib/llm/polish-prompt";
 import { resolveProvider, type ProviderName } from "@/lib/llm/provider";
 import { withRetries } from "@/lib/llm/retry";
+import { WORLD_LIMITS } from "@/lib/world";
 
 export interface PolishResult {
-  fields: Partial<Record<CharacterField, string>>;
+  fields: Partial<Record<PolishField, string>>;
   provider: ProviderName;
   /** 实际尝试上游的次数；mock 固定为 1。 */
   attempts: number;
 }
 
-/** 漏字段 / 空串算校验失败；带上已拿到的字段，重试后仍缺就只返回这些。 */
+/** 漏字段 / 空串 / 性别不合法算校验失败；带上已拿到的字段，重试后仍缺就只返回这些。 */
 export class PolishFieldsError extends Error {
-  readonly missingFields: CharacterField[];
-  readonly received: Partial<Record<CharacterField, string>>;
+  readonly missingFields: PolishField[];
+  readonly received: Partial<Record<PolishField, string>>;
 
   constructor(
-    missingFields: CharacterField[],
-    received: Partial<Record<CharacterField, string>>,
+    missingFields: PolishField[],
+    received: Partial<Record<PolishField, string>>,
   ) {
     super(`润色数据校验失败：缺少 ${missingFields.join("、")}。`);
     this.name = "PolishFieldsError";
@@ -59,12 +60,12 @@ function truncateAtPunctuation(text: string, limit: number): string {
 
 function parsePolishFields(
   raw: unknown,
-  requested: readonly CharacterField[],
-): Partial<Record<CharacterField, string>> {
+  requested: readonly PolishField[],
+): Partial<Record<PolishField, string>> {
   const root = asRecord(raw);
   const rawFields = root ? asRecord(root.fields) : null;
-  const received: Partial<Record<CharacterField, string>> = {};
-  const missing: CharacterField[] = [];
+  const received: Partial<Record<PolishField, string>> = {};
+  const missing: PolishField[] = [];
 
   for (const field of requested) {
     const value = rawFields?.[field];
@@ -72,6 +73,25 @@ function parsePolishFields(
       missing.push(field);
       continue;
     }
+
+    if (field === "name") {
+      received.name = value
+        .trim()
+        .replace(/\s+/g, " ")
+        .slice(0, WORLD_LIMITS.characterName);
+      continue;
+    }
+
+    if (field === "gender") {
+      const gender = value.trim().toLowerCase();
+      if (gender !== "female" && gender !== "male") {
+        missing.push(field);
+        continue;
+      }
+      received.gender = gender;
+      continue;
+    }
+
     received[field] = truncateAtPunctuation(
       value.trim(),
       CHARACTER_FIELD_LIMITS[field],
@@ -91,14 +111,15 @@ function parsePolishFields(
 
 export async function generatePolish(
   character: PolishCharacter,
-  fields: readonly CharacterField[],
+  fields: readonly PolishField[],
   direction?: string,
+  brief?: string,
 ): Promise<PolishResult> {
   const provider: ProviderName = resolveProvider();
 
   if (provider === "mock") {
     return {
-      fields: buildMockPolish(character, fields),
+      fields: buildMockPolish(character, fields, brief),
       provider,
       attempts: 1,
     };
@@ -112,6 +133,7 @@ export async function generatePolish(
           fields,
           direction,
           extraUserMessages,
+          brief,
         );
         return parsePolishFields(raw, fields);
       },

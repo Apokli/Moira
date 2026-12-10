@@ -1,5 +1,4 @@
 import type { AdviceTarget } from "@/lib/advice";
-import type { CharacterField } from "@/lib/character-fields";
 import { buildAdviceMessages } from "@/lib/llm/advice-prompt";
 import { LlmError } from "@/lib/llm/errors";
 import {
@@ -11,6 +10,7 @@ import {
 import {
   buildPolishMessages,
   type PolishCharacter,
+  type PolishField,
 } from "@/lib/llm/polish-prompt";
 import type { WorldBible } from "@/lib/world";
 
@@ -195,12 +195,13 @@ export async function fetchCompatAdvice(
 /** AI 补全人物设定：一次最多六栏，token 上限放宽一点。 */
 export async function fetchCompatPolish(
   character: PolishCharacter,
-  fields: readonly CharacterField[],
+  fields: readonly PolishField[],
   direction: string | undefined,
   extraUserMessages: readonly string[] = [],
+  brief?: string,
 ): Promise<unknown> {
   return requestJson(
-    buildPolishMessages(character, fields, direction),
+    buildPolishMessages(character, fields, direction, brief),
     extraUserMessages,
     2400,
   );

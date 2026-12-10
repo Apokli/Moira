@@ -1,4 +1,5 @@
 import {
+  CHARACTER_BRIEF_MAX_LENGTH,
   CHARACTER_FIELD_KEYS,
   CHARACTER_FIELD_LIMITS,
   type CharacterField,
@@ -18,6 +19,8 @@ export interface LibraryCharacter extends Record<CharacterField, string> {
   gender: Gender;
   /** 人物图片：data:image/... base64 或 http(s) 地址；没有就是空。 */
   image?: string;
+  /** 一句话设定：只存在人物库，不进 bible / 会话。 */
+  brief?: string;
   /** ISO 字符串。 */
   savedAt: string;
 }
@@ -28,6 +31,8 @@ export interface CharacterLibraryInput extends Record<CharacterField, string> {
   gender: Gender;
   /** undefined 表示更新时保留原图；null 或空串表示移除图片。 */
   image?: string | null;
+  /** undefined 表示保留原句；null 或空串表示清掉。 */
+  brief?: string | null;
 }
 
 export interface ImportResult {
@@ -123,6 +128,16 @@ function readImage(record: Record<string, unknown>): string | undefined {
   return isValidCharacterImage(trimmed) ? trimmed : undefined;
 }
 
+/** 旧条目没有一句话设定；缺失或类型不对都当没有。 */
+function readBrief(record: Record<string, unknown>): string | undefined {
+  const value = record.brief;
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim().slice(0, CHARACTER_BRIEF_MAX_LENGTH);
+  return trimmed === "" ? undefined : trimmed;
+}
+
 /** 把存储或导入里的原始条目归一化；名字为空、字段类型不对都算非法。 */
 function normalize(raw: unknown): LibraryCharacter | null {
   if (!isRecord(raw)) {
@@ -142,12 +157,14 @@ function normalize(raw: unknown): LibraryCharacter | null {
   const id =
     typeof raw.id === "string" && raw.id.trim() !== "" ? raw.id.trim() : newId();
   const image = readImage(raw);
+  const brief = readBrief(raw);
   return {
     id,
     name: raw.name.trim().slice(0, WORLD_LIMITS.characterName),
     gender: readGender(raw),
     ...texts,
     ...(image !== undefined ? { image } : {}),
+    ...(brief !== undefined ? { brief } : {}),
     savedAt: readSavedAt(raw),
   };
 }
@@ -268,6 +285,19 @@ export function saveCharacter(
     }
   } else if (existing?.image !== undefined) {
     next.image = existing.image;
+  }
+
+  // 一句话设定和图片一样：undefined 保留，空串清掉。
+  if (character.brief !== undefined) {
+    const trimmed =
+      character.brief === null
+        ? ""
+        : character.brief.trim().slice(0, CHARACTER_BRIEF_MAX_LENGTH);
+    if (trimmed !== "") {
+      next.brief = trimmed;
+    }
+  } else if (existing?.brief !== undefined) {
+    next.brief = existing.brief;
   }
 
   if (index >= 0) {
