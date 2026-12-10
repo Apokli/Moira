@@ -20,10 +20,14 @@ const DEFAULT_BASE_URL = "https://api.deepseek.com/v1";
 const DEFAULT_MODEL = "deepseek-flash";
 const TIMEOUT_MS = 90_000;
 
+export type OutcomeKind = "give" | "refuse" | "shift";
+
 export interface BeatTask {
   id: string;
   want: string;
   how: string;
+  outcome: OutcomeKind;
+  result: string;
 }
 
 export interface Beat {
@@ -49,6 +53,8 @@ export interface CharacterRun {
   output: CharacterOutput | null;
   ms: number;
   failure?: string;
+  /** 输出是否兑现了 task.outcome；没有角色输出时为 false。 */
+  outcomeHonored: boolean;
 }
 
 export type StageName = "director" | "character" | "writer" | "generate";
@@ -70,6 +76,8 @@ export interface RunTurnInput {
   previousWants?: string[];
   /** 前两拍的 repeatKey，与 previousWants 对齐。 */
   previousKeys?: string[];
+  /** 前几拍的 outcome，与 previousKeys 对齐。 */
+  previousOutcomes?: string[];
 }
 
 export interface RunTurnResult {
@@ -277,12 +285,18 @@ function parseBeat(
   if (change === "") {
     throw new Error("beat.change 是空的");
   }
+  const outcome = readText(task, "outcome");
+  if (outcome !== "give" && outcome !== "refuse" && outcome !== "shift") {
+    throw new Error("beat.task.outcome 必须是 give / refuse / shift");
+  }
   return {
     who,
     task: {
       id: who.includes(taskId) ? taskId : who[0],
       want,
       how: readText(task, "how"),
+      outcome,
+      result: readText(task, "result"),
     },
     repeatKey: readText(beat, "repeatKey"),
     change,
@@ -319,7 +333,29 @@ function parseCharacterOutput(raw: unknown): CharacterOutput {
 /* ------------------------------------------------------------------ */
 
 const DIRECTOR_REPEAT_RETRY =
-  "系统判定：这一拍的 repeatKey 在本场已经出现过两次以上，超过「同一诉求最多两次」的上限。这一拍禁止再要同一个结果：task.want 必须换成完全不同的事（离开、换话题、提出新要求），change 必须写成结果——沈知行已经回答、明确拒绝、或她改成条件；不许再写「逼他说清/认下来/答一句」。repeatKey 必须换新标签。如果再写同一个诉求，这一拍作废。";
+  "系统判定：这一拍的 repeatKey 在本场已经出现过两次以上，超过「同一诉求最多两次」的上限。这一拍禁止再要同一个结果：task.want 必须换成完全不同的事（离开、换话题、提出新要求），outcome 必须是 give 或 refuse，change 必须写成结果——沈知行已经回答、明确拒绝、或她改成条件；不许再写「逼他说清/认下来/答一句」。repeatKey 必须换新标签。如果再写同一个诉求，这一拍作废。";
+
+const DIRECTOR_RESULT_RETRY =
+  "系统判定：beat.task.result 是空的。result 必须写清这一拍具体交出什么、拒绝之后改谈什么、或换到什么新事，不能留空，也不能写「给一个交代」这类空话。";
+
+const DIRECTOR_LAND_RETRY =
+  "系统判定：这一拍已经是同一个诉求的第三拍，outcome 却还是 shift。同一个诉求进入第三拍之前必须落到 give 或 refuse：要么让她真的交出一样具体的东西，要么明确拒绝并说清之后改谈什么；不许再用 shift 把话题挪开。";
+
+const DIRECTOR_TOPIC_RETRY =
+  "系统判定：上一拍已经给了结果（give 或 refuse），这一拍又追同一个 repeatKey。给了结果之后这一拍必须换新诉求或 shift，repeatKey 必须换新标签，change 必须是新的状态变化。";
+
+const DIRECTOR_CHANGE_RETRY =
+  "系统判定：这一拍的 change 和【本场已经落地的改变】里的某一条几乎一样，等于换词重复。change 必须写一个状态真的变了的改变：谁得到了什么、谁失去了什么、谁改了口、谁做了之前没做过的事。只换说法、换情绪、换人称不算。";
+
+function honorsOutcome(task: BeatTask, output: CharacterOutput): boolean {
+  if (task.outcome === "give") {
+    return output.gives.trim() !== "";
+  }
+  if (task.outcome === "refuse") {
+    return output.refuses.trim() !== "";
+  }
+  return output.action.trim() !== "" || output.line.trim() !== "";
+}
 
 async function runDirector(
   input: RunTurnInput,
@@ -328,7 +364,8 @@ async function runDirector(
 ): Promise<Beat | null> {
   const previousWants = input.previousWants ?? [];
   const previousKeys = input.previousKeys ?? [];
-  let correctionSent = false;
+  const previousOutcomes = input.previousOutcomes ?? [];
+  let correction: string | null = null;
   let lastGood: Beat | null = null;
 
   for (let attempt = 1; attempt <= 3; attempt += 1) {
@@ -342,9 +379,10 @@ async function runDirector(
         presentIds,
         previousWants,
       });
-      const attemptMessages = correctionSent
-        ? [...messages, { role: "user" as const, content: DIRECTOR_REPEAT_RETRY }]
-        : messages;
+      const attemptMessages =
+        correction === null
+          ? messages
+          : [...messages, { role: "user" as const, content: correction }];
       const raw = await callModel(attemptMessages, 700);
       const beat = parseBeat(
         raw,
@@ -353,20 +391,56 @@ async function runDirector(
       );
       lastGood = beat;
 
-      const sameKey =
-        beat.repeatKey !== "" &&
-        previousKeys.filter(
-          (key) =>
-            key !== "" &&
-            (key === beat.repeatKey ||
-              repetitionRatio(key, beat.repeatKey) >= 0.5),
-        ).length >= 2;
+      const sameKey = beat.repeatKey !== "";
+      const keyUses = sameKey
+        ? previousKeys.filter(
+            (key) =>
+              key !== "" &&
+              (key === beat.repeatKey ||
+                repetitionRatio(key, beat.repeatKey) >= 0.5),
+          ).length
+        : 0;
       const wantRatio = previousWants.reduce(
         (best, want) => Math.max(best, repetitionRatio(beat.task.want, want)),
         0,
       );
-      if (!correctionSent && (sameKey || wantRatio >= 0.6)) {
-        correctionSent = true;
+      const changeRatio = input.ledger.facts
+        .slice(-8)
+        .reduce(
+          (best, fact) => Math.max(best, repetitionRatio(beat.change, fact)),
+          0,
+        );
+      const previousKey = previousKeys[previousKeys.length - 1] ?? "";
+      const previousOutcome = previousOutcomes[previousOutcomes.length - 1] ?? "";
+      const followsLanded =
+        (previousOutcome === "give" || previousOutcome === "refuse") &&
+        sameKey &&
+        previousKey !== "" &&
+        (previousKey === beat.repeatKey ||
+          repetitionRatio(previousKey, beat.repeatKey) >= 0.5);
+
+      const issues: string[] = [];
+      if (beat.task.result === "") {
+        issues.push(DIRECTOR_RESULT_RETRY);
+      }
+      if (keyUses >= 2) {
+        issues.push(DIRECTOR_REPEAT_RETRY);
+      }
+      if (keyUses >= 2 && beat.task.outcome === "shift") {
+        issues.push(DIRECTOR_LAND_RETRY);
+      }
+      if (followsLanded) {
+        issues.push(DIRECTOR_TOPIC_RETRY);
+      }
+      if (changeRatio >= 0.6) {
+        issues.push(DIRECTOR_CHANGE_RETRY);
+      }
+      if (wantRatio >= 0.6 && keyUses < 2) {
+        issues.push(DIRECTOR_REPEAT_RETRY);
+      }
+
+      if (issues.length > 0 && correction === null) {
+        correction = [...new Set(issues)].join("\n\n");
         continue;
       }
       return beat;
@@ -394,21 +468,31 @@ async function runCharacter(
     failure = "账本里的人物不在设定里";
   } else {
     const member = input.ledger.cast.find((item) => item.id === id);
+    let retry: string | null = null;
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       try {
-        const raw = await callModel(
-          buildCharacterMessages({
-            character,
-            protagonistName:
-              pickProtagonist(input.bible, undefined)?.name ?? "主角",
-            member,
-            recent: input.recent,
-            input: input.input,
-            task,
-          }),
-          600,
-        );
+        const messages = buildCharacterMessages({
+          character,
+          protagonistName:
+            pickProtagonist(input.bible, undefined)?.name ?? "主角",
+          member,
+          recent: input.recent,
+          input: input.input,
+          task,
+        });
+        const attemptMessages =
+          retry === null
+            ? messages
+            : [...messages, { role: "user" as const, content: retry }];
+        const raw = await callModel(attemptMessages, 600);
         output = parseCharacterOutput(raw);
+        if (attempt === 1 && !honorsOutcome(task, output)) {
+          retry =
+            task.outcome === "give"
+              ? `上一拍没有兑现 outcome=give：gives 是空的。这一拍必须真的交出一件具体的东西，并把交出的东西写进 gives；不许只写动作和台词。`
+              : `上一拍没有兑现 outcome=refuse：refuses 是空的。这一拍必须明确拒绝，并把拒了什么、之后改谈什么写进 refuses。`;
+          continue;
+        }
         break;
       } catch (error) {
         if (attempt === 2) {
@@ -418,7 +502,14 @@ async function runCharacter(
       }
     }
   }
-  return { id, name, output, ms: Date.now() - started, failure };
+  return {
+    id,
+    name,
+    output,
+    ms: Date.now() - started,
+    failure,
+    outcomeHonored: output !== null && honorsOutcome(task, output),
+  };
 }
 
 const WRITER_PLACE_RETRY =

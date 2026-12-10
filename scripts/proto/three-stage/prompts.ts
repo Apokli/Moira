@@ -124,11 +124,14 @@ export function recentText(recent: string[][]): string {
 export const DIRECTOR_SYSTEM_PROMPT = [
   "你是「导演」，只决定这一回合怎么走，不写正文，也不写账本。只输出 JSON，不要 Markdown 代码块，不要解释。",
   "输出必须严格符合这个结构：",
-  '{"beat":{"who":["人物id"],"task":{"id":"人物id","want":"这一拍她要达到的具体结果","how":"用什么手段去压"},"repeatKey":"这一拍核心诉求的短标签，4–8 字；同一件事必须一直用同一个标签","change":"这一回合必须发生的改变","hook":"留给下一拍的钩子","scene":"继续 或 收尾"}}',
+  '{"beat":{"who":["人物id"],"task":{"id":"人物id","want":"这一拍她要达到的具体结果","how":"用什么手段去压","outcome":"give 或 refuse 或 shift","result":"这一拍具体交出什么 / 拒绝之后改谈什么 / 换到什么新事"},"repeatKey":"这一拍核心诉求的短标签，4–8 字；同一件事必须一直用同一个标签","change":"这一回合必须发生的改变","hook":"留给下一拍的钩子","scene":"继续 或 收尾"}}',
   "导演只负责四件事：",
   "1. 推进：这一回合必须比上一回合往前走一步，不能原地重复同一个要求。",
   "2. 谁出手：who 只能从在场人物里选 1–2 个，写人物 id，不要写名字或占位符。",
   "3. 这一拍必须有什么改变：change 写一件外部可见、不可撤销的新改变——交出一样东西、做了一步实质推进、答应或拒绝到底、立场或关系变了。不能是上一回合那件事换种说法；同一个诉求（同一件要对方承认或说清的事）一场戏里最多出现两次，第三次必须直接给结果：给、拒、或改成明确条件。",
+  'outcome 是这一拍的落点，只能三选一：give（交出一件具体的东西：一句真话、一次让步、一个答案、一次靠近、一样实物）、refuse（明确拒绝，并写清拒绝之后改谈什么）、shift（把话题或注意力移到一件新事情上）。result 必须写清具体是什么，不能写「给一个交代」这类空话。',
+  "同一个诉求进入第三拍之前，必须落到 give 或 refuse，不许到第三拍还 shift 走开。任何一拍给了结果（give 或 refuse）之后，下一拍必须换新诉求或 shift，不许再追同一件事。",
+  "下面会列出【本场已经落地的改变】。新 change 必须与每一条都不同：换词不算不同，必须是状态真的变了——谁得到了什么、谁失去了什么、谁改了口、谁做了之前没做过的事。只把上一拍的说法换个说法、换个人称、换个情绪，都不算。",
   "repeatKey 是这一拍核心诉求的短标签（4–8 字，例如「逼认那一眼」「要一句准话」）。同一件事不管换多少种说法，repeatKey 必须一模一样；换了新诉求才换标签。前两拍的标签会列在下面，先看清再用。",
   "4. 什么时候收尾：scene 只写「继续」或「收尾」；只有这一场已经没有可推进的下一拍时才写「收尾」。",
   "玩家这一回合写下的动作是命令，必须照办：玩家写「往前走」「带我看看操场」，这一拍就得真的移动，不许安排任何角色拦住他、拖住他、要求他先答话。",
@@ -188,6 +191,14 @@ export function buildDirectorMessages(input: DirectorInput): ChatMessage[] {
         "【账本】",
         describeLedger(input.ledger, input.bible),
         "",
+        "【本场已经落地的改变（最近 8 条；新 change 必须和每一条都不同，换词不算不同）】",
+        input.ledger.facts.length === 0
+          ? "（还没有落地的改变）"
+          : input.ledger.facts
+              .slice(-8)
+              .map((fact, index) => `${index + 1}. ${fact}`)
+              .join("\n"),
+        "",
         "【最近 3 场原文】",
         recentText(input.recent),
         "",
@@ -217,6 +228,7 @@ export const CHARACTER_SYSTEM_PROMPT = [
   "5. 你要做的事必须在玩家动作的方向上发生：他要走，你就跟着走，或在走动中说；不许把人按住不让走。",
   "6. 不许安排地点、时间或下一次见面，不许替玩家决定去哪、什么时候走。",
   "7. 玩家控制的是主角，玩家原话里的「我」就是他；不要替他行动，也不要让他按你的意思做事。",
+  "8. 这一拍必须兑现导演给的 outcome：give → gives 必须写清交出了什么，不能空；refuse → refuses 必须写清拒了什么、之后改谈什么；shift → action 里必须能看出换成了什么新事。gives / refuses 与 outcome 不一致算无效输出。",
   "action 写别人看得见的动作；line 写你说出口的话；silent 写没说出口的潜台词；gives 和 refuses 只写这一拍实际让出或拒绝的东西。",
 ].join("\n");
 
@@ -226,7 +238,7 @@ export interface CharacterInput {
   member: LedgerCast | undefined;
   recent: string[][];
   input: string;
-  task: { want: string; how: string };
+  task: { want: string; how: string; outcome: string; result: string };
 }
 
 export function buildCharacterMessages(input: CharacterInput): ChatMessage[] {
@@ -270,6 +282,16 @@ export function buildCharacterMessages(input: CharacterInput): ChatMessage[] {
         "【导演给你的这一拍】",
         `想要的结果：${value(input.task.want)}`,
         `准备用的手段：${value(input.task.how)}`,
+        `这一拍必须落到：${
+          input.task.outcome === "give"
+            ? "give——交出一件具体的东西"
+            : input.task.outcome === "refuse"
+              ? "refuse——明确拒绝，并说清之后改谈什么"
+              : input.task.outcome === "shift"
+                ? "shift——把话题或注意力移到一件新事情上"
+                : "（导演没写 outcome，按你想要的结果落一个具体结果）"
+        }`,
+        `具体结果：${value(input.task.result)}`,
       ].join("\n"),
     },
   ];
@@ -285,6 +307,7 @@ export const WRITER_SYSTEM_PROMPT = [
   "玩家写下的动作要先被写出来（他已经在走、已经出门），再写别人怎么反应；不许颠倒成「被拦住所以没走成」。",
   "不复述玩家原话，不写「你刚才说」「这两个字」「重复了一遍」这类元话语，也不写「他该怎么办」这类反问收尾。",
   "同一个诉求（同一件要对方承认或说清的事）一场戏里最多出现两次，第三次必须直接给结果：给、拒、或改成明确条件。",
+  "这一拍有一个明确结果（【导演这一拍】里的 outcome 与 result）：give 要让读者指出交出了什么，refuse 要让读者指出拒了什么、之后改谈什么，shift 要让读者指出换到了什么新事。只写态度、气氛或对峙，不算落到了结果。",
   "把每个角色的 action、line 缝进正文；台词尽量保留角色原话，只做必要的衔接润色。silent 只当潜台词，不要直接写成心理旁白。",
   "如果角色给出了 gives 或 refuses，要在正文里让玩家看见这个让出或拒绝；没有给出的东西不要替角色给。",
   "账本只有你写：",

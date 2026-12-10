@@ -118,6 +118,11 @@ export interface TurnMetrics {
   /** 导演 task.want 与上一回合的重合度 ≥ 0.6。 */
   directorRepeat: boolean;
   directorRepeatRatio: number;
+  /** 这一拍的落点；引擎 A 没有这一项，记空串。 */
+  outcomeKind: string;
+  /** beat.change 与本场「已经落地的改变」最长重合 ≥ 0.6。 */
+  beatChangeRepeat: boolean;
+  beatChangeRepeatRatio: number;
 }
 
 export interface MetricsInput {
@@ -130,6 +135,11 @@ export interface MetricsInput {
   gives?: string[];
   currentWant?: string;
   previousWant?: string;
+  /** 导演这一拍的 change 与账本里最近 8 条已落地的事实。 */
+  change?: string;
+  landedFacts?: string[];
+  /** 导演这一拍的 outcome。 */
+  outcomeKind?: string;
 }
 
 function conditionChanged(before: Ledger, after: Ledger): boolean {
@@ -171,6 +181,15 @@ export function measureTurn(input: MetricsInput): TurnMetrics {
     input.previousWant !== ""
       ? repetitionRatio(input.currentWant, input.previousWant)
       : 0;
+  const changeRatio =
+    input.change !== undefined &&
+    input.change !== "" &&
+    (input.landedFacts ?? []).length > 0
+      ? (input.landedFacts ?? []).reduce(
+          (best, fact) => Math.max(best, repetitionRatio(input.change ?? "", fact)),
+          0,
+        )
+      : 0;
 
   return {
     echoMeta: countMatches(text, META_ECHO),
@@ -186,6 +205,9 @@ export function measureTurn(input: MetricsInput): TurnMetrics {
     playerMoveHonored: !playerMoveSignal || advancement.moved,
     directorRepeat: ratio >= 0.6,
     directorRepeatRatio: Math.round(ratio * 100) / 100,
+    outcomeKind: input.outcomeKind ?? "",
+    beatChangeRepeat: changeRatio >= 0.6,
+    beatChangeRepeatRatio: Math.round(changeRatio * 100) / 100,
   };
 }
 

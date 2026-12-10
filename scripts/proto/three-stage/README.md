@@ -37,6 +37,8 @@ fake 上游联调时，先在外部进程环境里设置 `MOIRA_LLM=compat`、`M
 - **`placeMissing`**：本回合结束后 `place` 或 `time` 仍为空。
 - **`playerMoveHonored`**：玩家输入命中与 `lib/llm/turn.ts` 相同的移动窄词表时，本回合 `place` 或 `time` 是否真的变了；没变写进 `violations` 的 `player-move-ignored`。
 - **`directorRepeat`**：导演 `task.want` 与上一回合的最长公共子串 ÷ 较短者长度 ≥ 0.6；命中写进 `violations` 的 `director-repeat`。
+- **`outcomeKind`**：这一拍导演 `task.outcome` 的取值（`give` / `refuse` / `shift`）；引擎 A 没有这一项。`summary.md` 另统计连续 `refuse` 的最长长度。
+- **`beatChangeRepeat`**：本拍 `change` 与「本场已经落地的改变」（账本最近 8 条 `facts`）逐条做最长公共子串 ÷ 较短者长度，任一条 ≥ 0.6 即命中（疑似换词重复）。
 - **字数**：本回合正文总字数与段数。
 
 ## 针对 B 的硬规则
@@ -46,7 +48,10 @@ fake 上游联调时，先在外部进程环境里设置 `MOIRA_LLM=compat`、`M
 - `update` 必须带非空 `place` / `time`：第一回合从第一个场景推断，之后沿用上一回合，只有玩家明确移动或快进才改。为空会重试；玩家移动了而 `place` 没变也会重试一次，仍不行则沿用旧值并在 `violations` 记 `place-empty` / `player-move-ignored`。
 - 导演必须照办玩家的移动命令；人物不得用身体阻挡主角离开或前进。
 - 导演输出 `repeatKey`（4–8 字诉求标签），同一诉求最多出现两次；第三次先重试一次要求给结果，仍重复则接受并记 `director-repeat`。`task.want` 的字符重合度另按 `directorRepeat` 统计。
-- 执笔先写玩家的动作已经发生，再写别人怎么反应。
+- 导演输入带「本场已经落地的改变」（账本最近 8 条 `facts`）；新 `change` 与其中任一条重合 ≥ 0.6 会重试一次，要求写成真的状态变化。
+- 每拍必须有 `task.outcome`（`give` / `refuse` / `shift`）与写清具体内容的 `task.result`。同一诉求的第三拍必须是 `give` 或 `refuse`；上一拍已经给了结果后，下一拍必须换新 `repeatKey` 或 `shift`。
+- 角色输入带 `task.outcome` / `task.result`，输出必须兑现：`give` → `gives` 非空，`refuse` → `refuses` 非空，`shift` → `action` 里能看出换了新事；没兑现会重试一次。
+- 执笔先写玩家的动作已经发生，再写别人怎么反应；正文要让读者能指出这一拍具体给了什么、拒了什么、或换到了什么新事。
 
 ## 失败兜底
 

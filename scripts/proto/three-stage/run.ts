@@ -45,6 +45,12 @@ interface TurnRecord {
   metrics: TurnMetrics;
   failures: StageFailure[];
   violations: TurnViolation[];
+  /** 这一拍的 outcome；A 引擎为 null。 */
+  outcomeKind: string | null;
+  /** 连续 outcome=refuse 的当前长度；非 refuse 归零。 */
+  refuseStreak: number;
+  /** 角色输出是否兑现 outcome；A 引擎为 null。 */
+  outcomeHonored: boolean | null;
 }
 
 interface TurnViolation {
@@ -207,6 +213,12 @@ function metricRow(record: TurnRecord): string {
       : maybe.directorRepeat
         ? `是(${(maybe.directorRepeatRatio ?? 0).toFixed(2)})`
         : `否(${(maybe.directorRepeatRatio ?? 0).toFixed(2)})`;
+  const changeRepeat =
+    maybe.beatChangeRepeat === undefined
+      ? "—"
+      : maybe.beatChangeRepeat
+        ? `是(${(maybe.beatChangeRepeatRatio ?? 0).toFixed(2)})`
+        : `否(${(maybe.beatChangeRepeatRatio ?? 0).toFixed(2)})`;
   return [
     record.turn,
     fmtSeconds(record.ms),
@@ -219,19 +231,22 @@ function metricRow(record: TurnRecord): string {
     placeMissing,
     move,
     repeat,
+    record.beat?.repeatKey ?? "—",
+    record.outcomeKind ?? "—",
+    changeRepeat,
     metrics.chars,
     metrics.paragraphs,
   ].join(" | ");
 }
 
 function tableHeader(): string {
-  return "回合 | 耗时s | prompt | completion | 复读meta/quote | 记账腔 | 催场 | 推进信号 | placeMissing | 玩家移动 | 导演重复 | 字数 | 段数";
+  return "回合 | 耗时s | prompt | completion | 复读meta/quote | 记账腔 | 催场 | 推进信号 | placeMissing | 玩家移动 | 导演重复 | 诉求key | outcome | change重复 | 字数 | 段数";
 }
 
 function tableBody(records: TurnRecord[]): string[] {
   return [
     tableHeader(),
-    "--- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---",
+    "--- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---",
     ...records.map((record) => `| ${metricRow(record)} |`),
   ];
 }
@@ -317,6 +332,35 @@ function buildSummary(outDir: string): void {
     }
   }
 
+  if (b.length > 0) {
+    const maxRefuse = b.reduce(
+      (best, record) => Math.max(best, record.refuseStreak ?? 0),
+      0,
+    );
+    lines.push(
+      "## B 引擎：outcome 序列与本场落地的改变",
+      "",
+      `- outcome 序列：${b
+        .map((record) => `T${record.turn}=${record.outcomeKind ?? "—"}`)
+        .join(" → ")}`,
+      `- 连续 refuse 最长：${maxRefuse} 拍`,
+      "",
+      "| 回合 | repeatKey | outcome | result | 本回合新增 facts |",
+      "--- | --- | --- | --- | ---",
+      ...b.map(
+        (record) =>
+          `| ${[
+            record.turn,
+            record.beat?.repeatKey ?? "—",
+            record.outcomeKind ?? "—",
+            (record.beat?.task.result ?? "").replace(/\|/g, "\\|") || "—",
+            (record.factsAdded ?? []).join("；").replace(/\|/g, "\\|") || "—",
+          ].join(" | ")} |`,
+      ),
+      "",
+    );
+  }
+
   const all = [...a, ...b];
   if (all.length > 0) {
     const violations = all.flatMap((record) =>
@@ -343,6 +387,21 @@ function buildSummary(outDir: string): void {
         }`,
       );
     }
+    const changeRepeats = b.filter(
+      (record) => record.metrics.beatChangeRepeat,
+    );
+    lines.push(
+      `- beat-change-repeat（指标，不算阶段失败）：${
+        changeRepeats.length === 0
+          ? "无"
+          : changeRepeats
+              .map(
+                (record) =>
+                  `T${record.turn}（重合度 ${record.metrics.beatChangeRepeatRatio.toFixed(2)}）`,
+              )
+              .join("；")
+      }`,
+    );
     lines.push("");
   }
 
@@ -380,6 +439,27 @@ function buildSummary(outDir: string): void {
     lines.push(
       "- 引擎 A 走现有 generateTurn，token 由 fetch 包装器从上游 usage 采集，包含内部重试；引擎 A 没有角色 gives 字段，所以「给出」这一项恒为否。",
     );
+    const outcomeCounts = new Map<string, number>();
+    for (const record of b) {
+      const kind = record.outcomeKind ?? "—";
+      outcomeCounts.set(kind, (outcomeCounts.get(kind) ?? 0) + 1);
+    }
+    if (b.length > 0) {
+      lines.push(
+        `- B 的 outcome：${[...outcomeCounts.entries()]
+          .map(([kind, count]) => `${kind}=${count}`)
+          .join("，")}；角色兑现 outcome：${
+          b.filter((record) => record.outcomeHonored === true).length
+        }/${b.filter((record) => record.outcomeHonored !== null).length} 回合。`,
+      );
+      lines.push(
+        `- B 的 beatChangeRepeat 命中：${
+          b.filter((record) => record.metrics.beatChangeRepeat).length
+        } 回合；directorRepeat 命中：${
+          b.filter((record) => record.metrics.directorRepeat).length
+        } 回合。`,
+      );
+    }
     lines.push("");
   }
 
@@ -423,6 +503,8 @@ async function main(): Promise<void> {
   const recent: string[][] = [];
   const previousWants: string[] = [];
   const previousKeys: string[] = [];
+  const previousOutcomes: string[] = [];
+  let refuseStreak = 0;
 
   for (let index = 0; index < turns; index += 1) {
     const turn = index + 1;
@@ -469,6 +551,9 @@ async function main(): Promise<void> {
           }),
           failures,
           violations: [],
+          outcomeKind: null,
+          refuseStreak: 0,
+          outcomeHonored: null,
         };
       } catch (error) {
         const ms = Date.now() - started;
@@ -501,6 +586,9 @@ async function main(): Promise<void> {
           }),
           failures,
           violations: [],
+          outcomeKind: null,
+          refuseStreak: 0,
+          outcomeHonored: null,
         };
       }
     } else {
@@ -512,6 +600,7 @@ async function main(): Promise<void> {
         turn,
         previousWants: [...previousWants],
         previousKeys: [...previousKeys],
+        previousOutcomes: [...previousOutcomes],
       });
       const ms = Date.now() - started;
       ledger = result.ledger;
@@ -530,6 +619,9 @@ async function main(): Promise<void> {
         gives,
         currentWant: result.beat?.task.want,
         previousWant: previousWants[previousWants.length - 1] ?? "",
+        change: result.beat?.change,
+        landedFacts: before.facts.slice(-8),
+        outcomeKind: result.beat?.task.outcome,
       });
       const violations: TurnViolation[] = [];
       if (result.placeUsedFallback) {
@@ -595,7 +687,20 @@ async function main(): Promise<void> {
         metrics,
         failures: result.failures,
         violations,
+        outcomeKind: result.beat?.task.outcome ?? null,
+        refuseStreak: 0,
+        outcomeHonored:
+          result.characters.length === 0
+            ? null
+            : result.characters.every((item) => item.outcomeHonored),
       };
+    }
+
+    if (record.outcomeKind === "refuse") {
+      record.refuseStreak = refuseStreak + 1;
+      refuseStreak = record.refuseStreak;
+    } else {
+      refuseStreak = 0;
     }
 
     recent.push(record.paragraphs);
@@ -605,6 +710,7 @@ async function main(): Promise<void> {
     if (options.engine === "b" && record.beat !== null) {
       previousWants.push(record.beat.task.want);
       previousKeys.push(record.beat.repeatKey);
+      previousOutcomes.push(record.beat.task.outcome);
     }
     fs.appendFileSync(outFile, `${JSON.stringify(record)}\n`, "utf8");
 
