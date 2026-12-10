@@ -125,6 +125,7 @@ function initialLedgerV2(bible: WorldBible): LedgerV2 {
   return {
     place: "",
     time: "",
+    clockMinutes: 0,
     present: bible.characters
       .map((character) => character.id)
       .slice(0, 8),

@@ -87,6 +87,9 @@ async function main(): Promise<void> {
   if (ledger.present.length !== 2) {
     fail(`开场 present 应为 2，实际 ${ledger.present.length}`);
   }
+  if (ledger.clockMinutes !== 0) {
+    fail(`开场 clockMinutes 应为 0，实际 ${ledger.clockMinutes}`);
+  }
 
   const inputs = ["我把外套搭在椅背上：「你先说。」", "我往前半步：「名单在哪？」", "我没接话，只看着她。"];
   let sessionScenes: GameSession["scenes"] = [
@@ -123,6 +126,18 @@ async function main(): Promise<void> {
     if (result.ledger.minds.n1 === undefined) {
       fail(`第 ${turn} 回合 n1 没有记忆`);
     }
+    const mind = result.ledger.minds.n1;
+    if (mind.lastSeen !== result.ledger.clockMinutes) {
+      fail(
+        `第 ${turn} 回合 lastSeen 应为 ${result.ledger.clockMinutes}，实际 ${mind.lastSeen}`,
+      );
+    }
+    if (mind.whereabouts.trim() === "") {
+      fail(`第 ${turn} 回合 n1 没有 whereabouts`);
+    }
+    if (result.ledger.clockMinutes < ledger.clockMinutes) {
+      fail(`第 ${turn} 回合 clockMinutes 倒退了`);
+    }
     if (result.hint === null || result.hint.length > 90) {
       fail(`第 ${turn} 回合 hint 不合规`);
     }
@@ -152,7 +167,13 @@ async function main(): Promise<void> {
       createdAt: now,
       updatedAt: now,
     };
-    parseSession(session);
+    const loaded = parseSession(session);
+    if (loaded.ledger.minds.n1?.whereabouts !== mind.whereabouts) {
+      fail(`第 ${turn} 回合 whereabouts 没有持久化`);
+    }
+    if (loaded.ledger.clockMinutes !== result.ledger.clockMinutes) {
+      fail(`第 ${turn} 回合 clockMinutes 没有持久化`);
+    }
   }
 
   console.log(

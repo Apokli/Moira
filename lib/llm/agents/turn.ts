@@ -51,7 +51,14 @@ export interface TurnResultV2 {
 }
 
 function emptyMind(): Mind {
-  return { view: [], remembers: [], state: [], wanted: [] };
+  return {
+    view: [],
+    remembers: [],
+    state: [],
+    wanted: [],
+    lastSeen: 0,
+    whereabouts: "",
+  };
 }
 
 /** 上回说到：这一场最后三句，每句最多 60 字。 */
@@ -104,6 +111,7 @@ function buildNextLedger(
   return {
     place: director.place.trim() === "" ? input.ledger.place : director.place,
     time: director.time.trim() === "" ? input.ledger.time : director.time,
+    clockMinutes: input.ledger.clockMinutes,
     present: director.present,
     recap: buildRecap(writer.paragraphs),
     clock: director.clock.slice(0, 3),

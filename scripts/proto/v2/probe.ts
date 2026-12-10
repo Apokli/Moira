@@ -56,6 +56,7 @@ function freshLedger(bible: WorldBible): LedgerV2 {
   return {
     place: "旧校舍三楼走廊",
     time: "傍晚，走廊灯刚亮",
+    clockMinutes: 0,
     present: bible.characters.map((character) => character.id).slice(0, 8),
     recap: [],
     clock: [],

@@ -43,6 +43,10 @@ export interface Mind {
   state: string[];
   /** 她下一步想要什么，≤2。 */
   wanted: string[];
+  /** 她上次被更新时的 clockMinutes，整数。 */
+  lastSeen: number;
+  /** 外人看得见的一句处境；导演可用来判断她在哪。 */
+  whereabouts: string;
 }
 
 /** v2：场景时钟上会自己往前走的外部事件。 */
@@ -55,6 +59,8 @@ export interface ClockItem {
 export interface LedgerV2 {
   place: string;
   time: string;
+  /** 从开场到现在的分钟数，整数、单调不减；time 仍是给人看的文字。 */
+  clockMinutes: number;
   present: string[];
   /** 上回说到，≤3 句。 */
   recap: string[];
@@ -123,6 +129,7 @@ export const SESSION_LIMITS = {
   mindRemembers: 5,
   mindState: 2,
   mindWanted: 2,
+  whereabouts: 80,
   recap: 3,
   clock: 3,
 } as const;
@@ -444,6 +451,14 @@ export function parseOpeningLedger(raw: unknown, bible: WorldBible): Ledger {
   };
 }
 
+/** 故事时钟：只收非负整数，坏值按 0 处理。 */
+function readClockMinutes(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.max(0, Math.floor(value));
+}
+
 /** 读一份人物记忆；数组逐条裁剪到 30 字，超过上限的丢掉。 */
 export function parseMind(raw: unknown, path = "mind"): Mind {
   const record = asRecord(raw, path);
@@ -476,6 +491,11 @@ export function parseMind(raw: unknown, path = "mind"): Mind {
     ),
     state: readList(record.state, "state", SESSION_LIMITS.mindState),
     wanted: readList(record.wanted, "wanted", SESSION_LIMITS.mindWanted),
+    lastSeen: readClockMinutes(record.lastSeen),
+    whereabouts:
+      typeof record.whereabouts === "string"
+        ? record.whereabouts.trim().slice(0, SESSION_LIMITS.whereabouts)
+        : "",
   };
 }
 
@@ -548,6 +568,7 @@ export function parseLedgerV2(raw: unknown, bible: WorldBible): LedgerV2 {
       allowEmpty: true,
     }),
     time: readString(record.time ?? "", "ledger.time", { allowEmpty: true }),
+    clockMinutes: readClockMinutes(record.clockMinutes),
     present,
     recap,
     clock,
@@ -561,6 +582,7 @@ export function parseOpeningLedgerV2(raw: unknown, bible: WorldBible): LedgerV2 
   return {
     place: legacy.place,
     time: legacy.time,
+    clockMinutes: 0,
     present:
       legacy.cast.length === 0
         ? bible.characters
@@ -1217,6 +1239,7 @@ export function emptyLedgerV2(): LedgerV2 {
   return {
     place: "",
     time: "",
+    clockMinutes: 0,
     present: [],
     recap: [],
     clock: [],

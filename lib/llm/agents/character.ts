@@ -13,7 +13,7 @@ import {
   value,
 } from "@/lib/llm/agents/shared";
 import type { MindBeat } from "@/lib/llm/agents/types";
-import { parseMind } from "@/lib/session";
+import { parseMind, SESSION_LIMITS } from "@/lib/session";
 import { runStage } from "@/lib/llm/agents/stage";
 
 export const CHARACTER_SYSTEM_PROMPT = [
@@ -218,6 +218,7 @@ function stabilizeMemory(previous: Mind | undefined, next: Mind): Mind {
     return kept;
   };
   return {
+    ...next,
     view: keep(previous.view, next.view),
     remembers: keep(previous.remembers, next.remembers),
     state: keep(previous.state, next.state),
@@ -238,10 +239,17 @@ export async function runCharacterMind(
     },
   );
   const previous = input.ledger.minds[input.character.id];
+  const memory = stabilizeMemory(previous, result.value.memory);
   return {
     value: {
       ...result.value,
-      memory: stabilizeMemory(previous, result.value.memory),
+      memory: {
+        ...memory,
+        lastSeen: input.ledger.clockMinutes,
+        whereabouts: (
+          input.cue.trim() || previous?.whereabouts || ""
+        ).slice(0, SESSION_LIMITS.whereabouts),
+      },
     },
     attempts: result.attempts,
   };

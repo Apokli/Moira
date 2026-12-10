@@ -1,4 +1,4 @@
-import type { LedgerV2, Mind } from "@/lib/session";
+import { SESSION_LIMITS, type LedgerV2, type Mind } from "@/lib/session";
 import type { WorldBible } from "@/lib/world";
 import { buildMockOpening } from "@/lib/llm/mock";
 import type { DirectorInput } from "@/lib/llm/agents/director";
@@ -20,6 +20,7 @@ export function buildMockOpeningV2(bible: WorldBible): {
     ledger: {
       place: legacy.ledger.place,
       time: legacy.ledger.time,
+      clockMinutes: 0,
       present: legacy.ledger.cast.map((member) => member.id),
       recap: [],
       clock: [],
@@ -91,6 +92,11 @@ export function buildMockMind(input: CharacterInput): MindBeat {
       secret === "" ? [] : [secret.slice(0, 30)],
     state: input.place.trim() === "" ? [] : [`还在${input.place.slice(0, 26)}`],
     wanted: previous?.wanted.length === 1 ? previous.wanted : [want],
+    lastSeen: input.ledger.clockMinutes,
+    whereabouts: (input.cue.trim() || previous?.whereabouts || "").slice(
+      0,
+      SESSION_LIMITS.whereabouts,
+    ),
   };
   return {
     mood: "我有点意外，但不想让他看出来。",
