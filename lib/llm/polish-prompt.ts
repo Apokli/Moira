@@ -48,6 +48,7 @@ const STOP_AT_SENTENCE_LINE =
 
 export const POLISH_SYSTEM_PROMPT_LINES: readonly string[] = [
   "你是给互动小说人物补设定的写手。只输出 JSON，不要 Markdown 代码块，不要解释。输出结构：{\"fields\":{\"字段名\":\"内容\"}}，只返回下面要求的字段。",
+  `字段名只能用英文键：${CHARACTER_FIELD_KEYS.join("、")}；不许用「${CHARACTER_FIELDS.map((spec) => spec.label).join("」「")}」这类中文键；不要输出 fields 以外的任何键，也不要加 _note 之类的解释键。`,
   "任务是把玩家写得单薄的设定补丰满，不是重写：已写的意思、身份、性别、年龄、职业、关系都不许改，只能往里加具体细节。",
   "各字段该补什么：",
   ...PROMPT_FIELD_ORDER.map((field) => {
@@ -87,7 +88,8 @@ function addLine(lines: string[], label: string, value: string): void {
   }
 }
 
-function polishFieldLabel(field: PolishField): string {
+/** 中文字段名：解析容错和用户消息共用同一份映射。 */
+export function polishFieldLabel(field: PolishField): string {
   return field === "name" || field === "gender"
     ? GENERATE_FIELD_LABELS[field]
     : CHARACTER_FIELD_BY_KEY[field].label;

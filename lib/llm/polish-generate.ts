@@ -2,9 +2,10 @@ import { CHARACTER_FIELD_LIMITS } from "@/lib/character-fields";
 import { fetchCompatPolish } from "@/lib/llm/compat";
 import { attemptsOf, LlmError } from "@/lib/llm/errors";
 import { buildMockPolish } from "@/lib/llm/polish-mock";
-import type {
-  PolishCharacter,
-  PolishField,
+import {
+  polishFieldLabel,
+  type PolishCharacter,
+  type PolishField,
 } from "@/lib/llm/polish-prompt";
 import { resolveProvider, type ProviderName } from "@/lib/llm/provider";
 import { withRetries } from "@/lib/llm/retry";
@@ -37,6 +38,21 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+/** 先按英文键读，读不到再按中文标签读；空串也当成没给。多余键一律忽略。 */
+function readRawField(
+  rawFields: Record<string, unknown> | null,
+  field: PolishField,
+): unknown {
+  if (rawFields === null) {
+    return undefined;
+  }
+  const english = rawFields[field];
+  if (typeof english === "string" && english.trim() !== "") {
+    return english;
+  }
+  return rawFields[polishFieldLabel(field)];
 }
 
 /**
@@ -93,7 +109,7 @@ function parsePolishFields(
   const missing: PolishField[] = [];
 
   for (const field of requested) {
-    const value = rawFields?.[field];
+    const value = readRawField(rawFields, field);
     if (typeof value !== "string" || value.trim() === "") {
       missing.push(field);
       continue;
