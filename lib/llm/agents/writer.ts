@@ -21,13 +21,7 @@ import type { DirectorOutput, MindBeat, WriterOutput } from "@/lib/llm/agents/ty
 import {
   endsWithQuestion,
   findEchoKind,
-  findRepeatedDecoration,
-  findRepeatedEnvironmentCoda,
-  findRepeatedNarration,
   recentEndsWithQuestion,
-  stripRepeatedDecoration,
-  stripRepeatedEnvironmentCoda,
-  stripRepeatedNarration,
 } from "@/lib/llm/agents/echo";
 
 export const WRITER_SYSTEM_PROMPT = [
@@ -43,17 +37,17 @@ export const WRITER_SYSTEM_PROMPT = [
   "玩家这一句只有对白时，主角不移动、不换姿势、不碰道具；只写他说话带来的反应。玩家说的话已经显示在输入里，正文不要再用引号照抄一遍，直接写这句话带来的反应。",
   "道具易手只能来自玩家这一句或人物输出里的 action / did；没有写拿、递、放，就保持上一拍的位置。",
   "每个人物的 action 是这一拍已经做完的事，不要写成准备做；也不要让她把上一拍已经做完的动作换个说法再做一遍。",
-  "人物给了 line 就把这句话原样放进正文，用「」括起来（可以加「她说」）；不要只写「她问了一句」「她把话递过来」却不写内容。line 为空时才用动作或沉默代替。",
+  "人物给了 line 就把这句话原样放进正文，用「」括起来（可以加「她说」）；line 为空时不要给人物加引号台词，只写动作或沉默。不要只写「她问了一句」「她把话递过来」却不写内容。",
   "不要每拍都用追问收尾，也不要让两个人物同时向玩家要答案；问题可以偶尔出现，同一拍最多一个人问。玩家连续两拍都在夸时，不要让他再被要求上凳、再试一次或解释；第二拍可以只停在受用、沉默或换个动作上。",
   "先把对面这一拍的反应走完：该看的看、该沉默的沉默、该换姿势的换姿势，不要每个人都说完一句就停下来等玩家；只有场上确实把话或动作递到玩家手里时，才让这一拍停住。",
   "环境细节不要重复最近几场已经写过的（吹风机、拖把、水声、顶灯电流、器械声、远处人声）；这几场已经用过同一件东西，这一拍就不要再写它，宁可整拍不写环境。需要环境时只挑一个新的具体细节，最多一句。",
   "不要整句、整段复述最近几场的叙述；真正的回扣最多一句短语。",
-  "如果某个人物的 action / line 和玩家这一句冲突，以玩家这一句为准：删掉那个人物的动作或台词，只保留她的 mood / silent。",
+  "action / line 是这一拍已经结算过的公开结果：都要写出来，不要再删，也不要改写成别的动作或替她另加一句。silent / mood 只决定她的停顿、视线和语气。",
   "不复读玩家原话，也不要用这些变体：「这两个字」「这个词」「把这一个词」「一个字一个字地」「她把这句话重复了一遍」「她复述道」。直接写人物的回应。",
   "不复述 memory：不要在正文里写「她记得……」「她心里有一条……」；记忆只影响语气和选择，不直接抄进正文。",
   "地点和时间只用导演给的 place / time；不要自己换场、换时间，也不要写「过了一会儿」「几天后」这种概述。",
   "不要替主角提议去某处、答应去某处、安排下一次见面。",
-  "人物只做人物输出里写的事；不要写别人的心理，也不要把没说出口的 silent 直接写成旁白——silent 只用来决定她的停顿、视线和语气。",
+  "人物只做人物输出里写的事；不要写别人的心理。silent / mood / want 是没出声的内心，只用来决定她的停顿、视线和语气，绝不能变成带引号的台词；line 为空时，这一拍她就没有台词，不要替她补一句。",
   "offstage 里的动静可以当背景，但不要让它抢走这一拍。",
   "只有剧情自然走到结局时才给 ending；否则 ending 给 null。",
   "不要写未成年性内容、不要写现实政治、不要写真实伤害。",
@@ -297,16 +291,12 @@ const WRITER_HINT_RETRY =
   "上一版缺少 hint。保留同样的正文，补一个不超过 90 字的 hint：先一句主角看不到的态势，可再给两三个可选方向，不必催玩家回答。";
 const ECHO_RETRY =
   "上一版复读了玩家的话或用了「这两个字/这个词/把这一个词/一个字一个字地」这类转播句。重写这一段：直接回应内容，不要引用、复述或点评玩家原句。";
-const REPEAT_RETRY =
-  "上一版有整句或整段与最近几场逐字重复，尤其是环境描写和收尾句。重写这一拍：不要重复已经写过的背景句、物件和收尾句；这一拍只需要一个新的具体细节，或者干脆更短。";
 const QUESTION_RETRY =
   "上一场已经用问题收尾，这一拍不要再用追问或要求玩家回答来收尾。让人物先接住玩家已经给出的内容：用态度、沉默、动作、换个展示或一句短话，把这一拍停在已经发生的事上。";
-const DECORATION_RETRY =
-  "最近几场反复把同一件环境物件当背景写（例如「{motif}」）。这一拍不要再写它，也不要补一段纯环境；把笔墨留给人物这一拍的动作和反应，宁可更短。";
-const CODA_RETRY =
-  "最近几拍都在用一段纯环境声响收尾（这一拍又写到「{motif}」）。这一拍不要再拿环境句收尾，也不要补纯环境段；把结尾停在人物的动作、沉默或一句话上，宁可更短。";
 const MISSING_LINE_RETRY =
   "人物这一拍已经说出口的话（line）没有出现在正文里，只写了「她问了一句」之类。把这句话原样用「」写进正文；不要改写，也不要只写转述。";
+const INVENTED_LINE_RETRY =
+  "正文里出现了人物 line 之外的引号台词（或全员 line 为空时仍有引号台词）。删掉这些台词，只保留 line 里的话；silent 和 mood 不能变成台词。";
 
 /** 人物给了 line，正文就必须出现这句话；只写「她问了一句」不算。 */
 export function findMissingLine(
@@ -328,7 +318,48 @@ export function findMissingLine(
   return null;
 }
 
-/** 执笔最多试两次；复读、跨回合重复、连续追问、装饰复读命中都会再重写一次。 */
+const QUOTED_SPAN = /「([^」]*)」|“([^”]*)”|『([^』]*)』/g;
+
+/**
+ * 正文里的引号台词只能来自人物 line。只拦两种明确越界：
+ * - 全员 line 为空时，任何引号台词都是凭空补的；
+ * - 有人说话时，长度足够、又不是任何 line 的引号也算多出来的一句。
+ * 短词、环境标牌不参与判定，避免变成通用文本过滤。
+ */
+export function findInventedLine(
+  paragraphs: string[],
+  thoughts: Record<string, MindBeat>,
+  present: string[],
+): string | null {
+  const lines = present
+    .map((id) => thoughts[id]?.line.trim() ?? "")
+    .filter((line) => line !== "")
+    .map((line) => normalizeForCompare(line));
+  const hasLine = lines.length > 0;
+
+  for (const paragraph of paragraphs) {
+    for (const match of paragraph.matchAll(QUOTED_SPAN)) {
+      const inner = normalizeForCompare(
+        match[1] ?? match[2] ?? match[3] ?? "",
+      );
+      // 全员没台词时，任何引号内容（包括「嗯。」）都是凭空补的。
+      if (!hasLine) {
+        return match[0];
+      }
+      if (inner.length < 6) {
+        continue;
+      }
+      if (
+        !lines.some((line) => line.includes(inner) || inner.includes(line))
+      ) {
+        return match[0];
+      }
+    }
+  }
+  return null;
+}
+
+/** 执笔最多试两次；复读、连续追问、漏掉/虚构人物台词命中会再重写一次。 */
 export async function runWriter(
   input: WriterInput,
 ): Promise<{ value: WriterOutput; attempts: number }> {
@@ -373,31 +404,24 @@ export async function runWriter(
       continue;
     }
     const echo = findEchoKind(input.input, value.paragraphs, input.bible);
-    const repeated = findRepeatedNarration(value.paragraphs, input.recent);
     const repeatedQuestion =
       endsWithQuestion(value.paragraphs) &&
       recentEndsWithQuestion(input.recent);
-    const decoration = findRepeatedDecoration(
-      value.paragraphs,
-      input.recent,
-    );
-    const coda = findRepeatedEnvironmentCoda(
-      value.paragraphs,
-      input.recent,
-      input.bible.characters.map((character) => character.name),
-    );
     const missingLine = findMissingLine(
+      value.paragraphs,
+      input.thoughts,
+      input.present,
+    );
+    const inventedLine = findInventedLine(
       value.paragraphs,
       input.thoughts,
       input.present,
     );
     if (
       echo === null &&
-      repeated === null &&
       !repeatedQuestion &&
-      decoration === null &&
-      coda === null &&
-      missingLine === null
+      missingLine === null &&
+      inventedLine === null
     ) {
       return { value, attempts };
     }
@@ -405,63 +429,18 @@ export async function runWriter(
       if (echo !== null) {
         extra.push(ECHO_RETRY);
       }
-      if (repeated !== null) {
-        extra.push(REPEAT_RETRY);
-      }
       if (repeatedQuestion) {
         extra.push(QUESTION_RETRY);
-      }
-      if (decoration !== null) {
-        extra.push(DECORATION_RETRY.replace("{motif}", decoration));
-      }
-      if (coda !== null) {
-        extra.push(CODA_RETRY.replace("{motif}", coda.motif));
       }
       if (missingLine !== null) {
         extra.push(MISSING_LINE_RETRY);
       }
+      if (inventedLine !== null) {
+        extra.push(INVENTED_LINE_RETRY);
+      }
       continue;
     }
-    // 最后一次仍重复：删掉重复的长句/整段和重复的环境句，别把同一段再交给玩家。
-    if (repeated !== null) {
-      const deduped = stripRepeatedNarration(value.paragraphs, input.recent);
-      console.info(
-        `[api/turn] v2-writer-repeat kind=${repeated.kind} action=strip keep=${deduped.length}`,
-      );
-      value =
-        deduped.length === 0
-          ? fallbackWriter(input)
-          : { ...value, paragraphs: deduped };
-    }
-    if (decoration !== null) {
-      const deduped = stripRepeatedDecoration(
-        value.paragraphs,
-        input.recent,
-        input.bible.characters.map((character) => character.name),
-      );
-      console.info(
-        `[api/turn] v2-writer-decor motif=${decoration} action=strip keep=${deduped.length}`,
-      );
-      value =
-        deduped.length === 0
-          ? fallbackWriter(input)
-          : { ...value, paragraphs: deduped };
-    }
-    if (coda !== null) {
-      const deduped = stripRepeatedEnvironmentCoda(
-        value.paragraphs,
-        input.recent,
-        input.bible.characters.map((character) => character.name),
-      );
-      console.info(
-        `[api/turn] v2-writer-coda motif=${coda.motif} action=strip keep=${deduped.length}`,
-      );
-      value =
-        deduped.length === 0
-          ? fallbackWriter(input)
-          : { ...value, paragraphs: deduped };
-    }
-    if (missingLine !== null) {
+    if (missingLine !== null || inventedLine !== null) {
       console.info("[api/turn] v2-writer-line action=fallback");
       value = fallbackWriter(input);
     }

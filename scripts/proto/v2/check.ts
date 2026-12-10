@@ -4,12 +4,21 @@
  * hint 不超过 90 字、正文没有复读变体。
  */
 import { generateOpening } from "../../../lib/llm/generate";
-import { buildStage, generateTurnV2 } from "../../../lib/llm/agents/turn";
+import {
+  buildStage,
+  generateTurnV2,
+  resolveBeat,
+} from "../../../lib/llm/agents/turn";
 import {
   buildWriterMessages,
+  findInventedLine,
   findMissingLine,
+  WRITER_SYSTEM_PROMPT,
 } from "../../../lib/llm/agents/writer";
-import { parseCharacterOutput } from "../../../lib/llm/agents/character";
+import {
+  CHARACTER_SYSTEM_PROMPT,
+  parseCharacterOutput,
+} from "../../../lib/llm/agents/character";
 import {
   buildDirectorMessages,
   DIRECTOR_SYSTEM_PROMPT,
@@ -17,13 +26,8 @@ import {
 import {
   endsWithQuestion,
   findEchoKind,
-  findRepeatedDecoration,
-  findRepeatedEnvironmentCoda,
   findRepeatedNarration,
   recentEndsWithQuestion,
-  stripRepeatedDecoration,
-  stripRepeatedEnvironmentCoda,
-  stripRepeatedNarration,
 } from "../../../lib/llm/agents/echo";
 import {
   cloneLedgerV2,
@@ -357,36 +361,186 @@ async function main(): Promise<void> {
       },
     },
   };
-  const carried = buildStage(
-    { bible, ledger: stageLedger, recent: [], input: "你好强啊" },
-    stageDirector,
-    stageThoughts,
-  );
+  const resolveOf = (
+    input: string,
+    ledger: LedgerV2 = stageLedger,
+    director: DirectorOutput = stageDirector,
+    thoughts: Record<string, MindBeat> = stageThoughts,
+    advance = false,
+  ) =>
+    resolveBeat({ bible, ledger, input, advance }, director, thoughts);
+  const stageOf = (
+    input: string,
+    ledger: LedgerV2 = stageLedger,
+    director: DirectorOutput = stageDirector,
+    thoughts: Record<string, MindBeat> = stageThoughts,
+    advance = false,
+  ): string[] =>
+    buildStage(
+      { bible, ledger, input, advance },
+      director,
+      resolveOf(input, ledger, director, thoughts, advance),
+    );
+  const carried = stageOf("你好强啊");
   if (!carried.includes("玩家位置：我站在长凳旁")) {
     fail("只有对白时没有沿用玩家上一拍的姿态");
   }
   if (!carried.some((entry) => entry.includes("12公斤哑铃"))) {
     fail("只有对白时没有沿用玩家的道具状态");
   }
+  if (
+    carried.some(
+      (entry) =>
+        entry.startsWith("玩家随身：") && entry.includes("12公斤哑铃"),
+    )
+  ) {
+    fail("没有动作时，放回架上的哑铃又回到了玩家手里");
+  }
   if (!carried.some((entry) => entry.includes("杠铃已归位"))) {
     fail("没有把人物这一拍的可见状态写进 stage");
   }
-  const moved = buildStage(
-    {
-      bible,
-      ledger: stageLedger,
-      recent: [],
-      input: "我起身把12公斤哑铃放回架上，站在旁边看。",
-    },
-    stageDirector,
-    stageThoughts,
-  );
+  const moved = stageOf("我起身把12公斤哑铃放回架上，站在旁边看。");
   if (
     !moved.some(
       (entry) => entry.startsWith("玩家") && entry.includes("放回架"),
     )
   ) {
     fail("玩家写了新动作，stage 没有更新");
+  }
+  if (
+    !moved.some(
+      (entry) => entry.startsWith("玩家位置：") && entry.includes("站在旁边"),
+    )
+  ) {
+    fail("没有把玩家最后停下的位置写进 stage");
+  }
+
+  // 起始坐在凳上：否定动作不能覆盖坐姿，也不能把整句话写成事实。
+  const seatedLedger = cloneLedgerV2(stageLedger);
+  seatedLedger.stage = ["玩家位置：坐在长凳上"];
+  const negated = stageOf("我没有站起来，只看着她。", seatedLedger);
+  if (!negated.some((entry) => entry === "玩家位置：坐在长凳上")) {
+    fail("否定动作覆盖了玩家上一拍的坐姿");
+  }
+  if (negated.some((entry) => entry.includes("没有站起来") || entry.includes("只看着她"))) {
+    fail("否定动作或视线被写进了 stage");
+  }
+
+  // 省略「我」的姿态也要认；只把姿态小句写进位置，不把整句都写成事实。
+  const bare = stageOf("起身退到旁边。", seatedLedger);
+  if (!bare.some((entry) => entry.startsWith("玩家位置：") && entry.includes("退到旁边"))) {
+    fail("省略主语的姿态没有更新玩家位置");
+  }
+  const scoped = stageOf("我起身退到旁边，顺手拿起毛巾。");
+  const scopedPosition = scoped.find((entry) => entry.startsWith("玩家位置："));
+  if (scopedPosition === undefined || !scopedPosition.includes("退到旁边") || scopedPosition.includes("毛巾")) {
+    fail(`玩家位置把整句话都写成了事实：${scopedPosition ?? "（缺失）"}`);
+  }
+  if (!scoped.some((entry) => entry.startsWith("玩家随身：") && entry.includes("毛巾"))) {
+    fail("没有记录玩家拿起的随身物");
+  }
+
+  // 快进/换场：清掉场景内位置和道具，保留玩家随身物；不跨场断言人物旧状态。
+  const advanceLedger = cloneLedgerV2(stageLedger);
+  advanceLedger.place = "器械区";
+  advanceLedger.stage = [
+    "玩家位置：我站在卧推凳旁",
+    "玩家道具：12公斤哑铃放回架上",
+    "玩家随身：毛巾搭在肩上",
+    "周雾：坐在长凳上",
+  ];
+  const advanceDirector: DirectorOutput = {
+    ...stageDirector,
+    place: "更衣室",
+    time: "稍后",
+  };
+  const advanced = stageOf("", advanceLedger, advanceDirector, stageThoughts, true);
+  if (
+    advanced.some(
+      (entry) =>
+        entry.startsWith("玩家位置：") ||
+        entry.startsWith("玩家道具：") ||
+        entry.startsWith("周雾："),
+    )
+  ) {
+    fail("快进没有清掉场景内的位置、道具或人物旧状态");
+  }
+  if (!advanced.some((entry) => entry.startsWith("玩家随身：") && entry.includes("毛巾"))) {
+    fail("快进丢了玩家随身物");
+  }
+
+  // 玩家这一句已经动了同一件东西时，人物候选动作在结算阶段就让位：
+  // 执笔拿不到它，stage 也不断言它，只保留上一拍已经看见的状态。
+  const conflictThoughts: Record<string, MindBeat> = {
+    n1: {
+      ...stageThoughts["n1"]!,
+      action: "把杠铃又往左推了一点",
+      did: "把杠铃又往左推了一点",
+      memory: {
+        ...stageThoughts["n1"]!.memory,
+        whereabouts: "把杠铃又往左推了一点",
+      },
+    },
+  };
+  const conflictInput = "我把杠铃放回架上。";
+  const conflict = resolveOf(
+    conflictInput,
+    stageLedger,
+    stageDirector,
+    conflictThoughts,
+  );
+  if (conflict.dropped[0]?.reason !== "player-conflict") {
+    fail("玩家动过同一件东西时，人物动作没有被结算掉");
+  }
+  if (
+    conflict.thoughts["n1"]?.action !== "" ||
+    conflict.thoughts["n1"]?.did !== ""
+  ) {
+    fail("被结算掉的人物动作仍留给了执笔");
+  }
+  const conflictStage = buildStage(
+    { bible, ledger: stageLedger, input: conflictInput },
+    stageDirector,
+    conflict,
+  );
+  if (conflictStage.some((entry) => entry.includes("往左推"))) {
+    fail("被否掉的人物动作仍进了 stage");
+  }
+  if (
+    !conflictStage.some(
+      (entry) => entry.startsWith("周雾：") && entry.includes("把杠铃放回架"),
+    )
+  ) {
+    fail("人物动作让位时没有保留上一拍已经看见的状态");
+  }
+  const keptAction = stageOf(
+    "你好强啊。",
+    stageLedger,
+    stageDirector,
+    conflictThoughts,
+  );
+  if (!keptAction.some((entry) => entry.includes("往左推"))) {
+    fail("没有冲突的人物动作没有进 stage");
+  }
+
+  // 对白-only 的一拍没有新状态时，沿用上一拍已经看见的人物状态。
+  const silentThoughts: Record<string, MindBeat> = {
+    n1: {
+      ...stageThoughts["n1"]!,
+      memory: { ...stageThoughts["n1"]!.memory, whereabouts: "" },
+    },
+  };
+  const carriedNpc = stageOf("你好强啊", stageLedger, stageDirector, silentThoughts);
+  if (!carriedNpc.some((entry) => entry.startsWith("周雾：") && entry.includes("把杠铃放回架"))) {
+    fail("对白-only 的一拍没有沿用人物的可见状态");
+  }
+
+  // 旧 v2 存档的「玩家：」前缀仍当作位置读。
+  const legacyLedger = cloneLedgerV2(stageLedger);
+  legacyLedger.stage = ["玩家：站在窗边", "玩家道具：放在桌上的杯子"];
+  const legacy = stageOf("你好强啊", legacyLedger);
+  if (!legacy.some((entry) => entry === "玩家位置：站在窗边")) {
+    fail("旧 v2 存档的玩家前缀没有读成位置");
   }
 
   // 输入契约：上一拍正文只出现一次，不再用逐字收尾句当锚点。
@@ -507,15 +661,18 @@ async function main(): Promise<void> {
   ) {
     fail("普通短动作被误判成近重复");
   }
-  const stripped = stripRepeatedNarration(
-    [
-      "走廊尽头的吹风机嗡嗡响着，远处有人在挑盘子，铁器偶尔轻碰一下。",
-      "她把毛巾搭回架子上。",
-    ],
-    previousScene,
-  );
-  if (stripped.length !== 1 || !stripped[0]?.includes("毛巾")) {
-    fail("重复段没有被安全删掉");
+  // 判重只保留为回归检查：同样的新台词不能被删掉。
+  const spokenLoss =
+    "她把已经归架的杠铃又往左推了一点直到它稳稳地贴着架子边缘：「我想跟你谈件事。」";
+  const spokenLossRecent = [
+    ["她把已经归架的杠铃又往左推了一点直到它稳稳地贴着架子边缘。"],
+  ];
+  const spokenLossHit = findRepeatedNarration([spokenLoss], spokenLossRecent);
+  if (
+    spokenLossHit?.kind !== "paragraph" ||
+    !spokenLossHit.text.includes("我想跟你谈件事")
+  ) {
+    fail("跨回合判重没有把带新台词的整段原样交回");
   }
   if (!recentEndsWithQuestion([["她问：「哪儿强？」"]])) {
     fail("没有认出上一场用问题收尾");
@@ -524,101 +681,72 @@ async function main(): Promise<void> {
     fail("陈述句被认成问题");
   }
 
-  // 装饰复读：同一件环境物件连续几场都写，就算逐字不同也要拦。
-  const mopScenes = [
-    ["楼道那头的拖把推过地面，水声断了一下。"],
-    ["拖把停了一瞬，水声又续上。"],
-  ];
+  // 台词边界：line 是唯一的台词来源，silent / mood / want 不能变成引号台词。
+  if (!CHARACTER_SYSTEM_PROMPT.includes("line 为空时")) {
+    fail("人物提示没有写清 line 为空时不要补台词");
+  }
+  if (!CHARACTER_SYSTEM_PROMPT.includes("绝不能写成带引号的台词")) {
+    fail("人物提示没有禁止把 silent 写成台词");
+  }
+  if (!WRITER_SYSTEM_PROMPT.includes("绝不能变成带引号的台词")) {
+    fail("执笔提示没有禁止把 silent 写成台词");
+  }
+  if (!WRITER_SYSTEM_PROMPT.includes("line 为空时")) {
+    fail("执笔提示没有写清 line 为空时不要补台词");
+  }
+  const emptyLineThoughts: Record<string, MindBeat> = {
+    n1: { ...stageThoughts["n1"]!, line: "" },
+  };
+  if (findMissingLine(["张鹤天站着没动。"], emptyLineThoughts, ["n1"]) !== null) {
+    fail("line 为空时仍要求正文出现台词");
+  }
+  // 全员没有 line 时，正文里的引号台词只能是凭空补的。
   if (
-    findRepeatedDecoration(
-      ["楼道那头的拖把又推了一遍，水声断了一下。"],
-      mopScenes,
-    ) !== "拖把"
+    findInventedLine(
+      ["张鹤天站着没动。「重量齐了。」"],
+      emptyLineThoughts,
+      ["n1"],
+    ) === null
   ) {
-    fail("没有认出反复出现的环境物件");
+    fail("全员没台词时，没有认出正文里虚构的引号台词");
   }
   if (
-    findRepeatedDecoration(
-      ["她把拖把靠在墙角。"],
-      [["拖把靠墙。"], ["拖把还湿着。"]],
+    findInventedLine(["张鹤天没说话。「嗯。」"], emptyLineThoughts, ["n1"]) ===
+    null
+  ) {
+    fail("全员没台词时，短促的引号语气词没有被认出");
+  }
+  if (
+    findInventedLine(["张鹤天站着没动。"], emptyLineThoughts, ["n1"]) !==
+    null
+  ) {
+    fail("没有引号台词时被误判成虚构台词");
+  }
+  if (
+    findInventedLine(
+      ["张鹤天站着没动，「你来了，坐吧。」"],
+      lineThoughts,
+      ["n1"],
     ) !== null
   ) {
-    fail("带人物动作的句子被误判成环境复读");
-  }
-  const decorStripped = stripRepeatedDecoration(
-    ["楼道那头的拖把又推了一遍，水声断了一下。她把毛巾搭回架上。"],
-    mopScenes,
-    ["周雾"],
-  );
-  if (
-    decorStripped.length !== 1 ||
-    decorStripped[0]?.includes("拖把") === true ||
-    decorStripped[0]?.includes("毛巾") !== true
-  ) {
-    fail("重复的环境句没有被安全删掉");
-  }
-  const decorKept = stripRepeatedDecoration(
-    ["张鹤天把拖把拎起来，靠回墙角。"],
-    mopScenes,
-    ["张鹤天"],
-  );
-  if (decorKept[0]?.includes("拖把") !== true) {
-    fail("带人物动作的句子被误删");
+    fail("人物真的说了话，却被当成虚构台词");
   }
   if (
-    stripRepeatedDecoration(
-      ["楼道那头的拖把又推了一遍，水声断了一下。"],
-      mopScenes,
-      ["周雾"],
-    ).length !== 0
+    findInventedLine(
+      [
+        "张鹤天站着没动，「你来了，坐吧。」「站那儿当看客，我可没空陪你耗。」",
+      ],
+      lineThoughts,
+      ["n1"],
+    ) === null
   ) {
-    fail("纯环境复读段没有被整段删掉");
-  }
-
-  // 连续用纯环境声响收尾，就算换了说法也算装饰复读；换景不算。
-  const bucketScenes = [
-    ["门外的水桶又磕了一下门框，声音隔着走廊传进来，很快就散了。"],
-    ["走廊那头的水桶又闷闷响了一声，很快又静下去，器械区只剩两个人的动静。"],
-  ];
-  const coda = findRepeatedEnvironmentCoda(
-    ["器械区静下来，走廊尽头拖把和水桶的响动隔一会儿浮上来一点，很快又沉回去。"],
-    bucketScenes,
-    ["张鹤天"],
-  );
-  if (coda === null) {
-    fail("没有认出反复用环境声响收尾");
+    fail("人物 line 之外多出来的长台词没有被认出");
   }
   if (
-    findRepeatedEnvironmentCoda(
-      ["她站在凳后没再动，目光落回架上的杠铃。"],
-      bucketScenes,
-      ["张鹤天"],
-    ) !== null
+    findInventedLine(["张鹤天站着没动，“看着”。"], lineThoughts, ["n1"]) !==
+    null
   ) {
-    fail("人物收尾被误判成环境复读");
-  }
-  const codaStripped = stripRepeatedEnvironmentCoda(
-    [
-      "她站在凳后没再动。器械区静下来，走廊尽头拖把和水桶的响动隔一会儿浮上来一点，很快又沉回去。",
-    ],
-    bucketScenes,
-    ["张鹤天"],
-  );
-  if (
-    codaStripped.length !== 1 ||
-    codaStripped[0]?.includes("水桶") === true ||
-    codaStripped[0]?.includes("她站在凳后") !== true
-  ) {
-    fail("重复的环境收尾句没有被安全删掉");
-  }
-  if (
-    findRepeatedEnvironmentCoda(
-      ["夜里起了风，街对面的招牌被吹得直响。"],
-      [["楼道尽头的窗户没关严，风从缝里钻进来。"]],
-      [],
-    ) !== null
-  ) {
-    fail("正常换景被误判成环境复读");
+    fail("短引词被误判成虚构台词");
   }
 
   // 旧 v2 存档没有 stage 也要能读；坏条目按上限裁剪。
