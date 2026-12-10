@@ -29,8 +29,15 @@ function errorText(error: unknown, fallback: string): string {
  * 取用会交给当前注册的处理函数（只有向导第 3 步才有）。
  */
 export default function CharacterLibraryDrawer() {
-  const { characters, refresh, closeDrawer, isOpen, applyEntry, canApply } =
-    useCharacterLibrary();
+  const {
+    characters,
+    refresh,
+    closeDrawer,
+    isOpen,
+    applyEntry,
+    canApply,
+    targetLabel,
+  } = useCharacterLibrary();
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [panel, setPanel] = useState<"export" | "import" | null>(null);
   const [exportText, setExportText] = useState("");
@@ -198,6 +205,14 @@ export default function CharacterLibraryDrawer() {
           <p className="text-xs leading-relaxed text-muted">
             取用会覆盖这张卡里已写的内容，人物库里的那份不受影响。
           </p>
+          {canApply ? (
+            <p
+              aria-live="polite"
+              className="mt-1 text-xs leading-relaxed text-ink"
+            >
+              将导入到：<span className="text-accent">{targetLabel ?? "当前人物"}</span>
+            </p>
+          ) : null}
           {!canApply ? (
             <p className="mt-1 text-xs leading-relaxed text-muted">
               到向导第 3 步「人物」才能取用

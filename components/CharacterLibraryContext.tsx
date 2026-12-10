@@ -17,18 +17,26 @@ import {
   type LibraryCharacter,
 } from "@/lib/character-library";
 
-type ApplyHandler = (entry: LibraryCharacter) => void;
+type ApplyHandler = (entry: LibraryCharacter, targetId: string | null) => void;
+
+/** 打开抽屉时指定这次「取用」要落到哪张卡；没有 id 时按向导的兜底规则。 */
+export interface LibraryApplyTarget {
+  id: string | null;
+  label: string;
+}
 
 interface CharacterLibraryContextValue {
   characters: LibraryCharacter[];
   refresh: () => void;
-  openDrawer: () => void;
+  openDrawer: (target?: LibraryApplyTarget) => void;
   closeDrawer: () => void;
   isOpen: boolean;
   /** 向导第 3 步注册进来；其它步骤/页面为 null。参数是库里那条。 */
   registerApply: (handler: ApplyHandler | null) => void;
   applyEntry: (entry: LibraryCharacter) => boolean;
   canApply: boolean;
+  /** 抽屉里显示的「将导入到：…」。 */
+  targetLabel: string | null;
 }
 
 const CharacterLibraryContext: Context<CharacterLibraryContextValue | null> =
@@ -53,6 +61,9 @@ export default function CharacterLibraryProvider({
 }) {
   const [characters, setCharacters] = useState<LibraryCharacter[]>([]);
   const [isOpen, setIsOpen] = useState(false);
+  const [applyTarget, setApplyTarget] = useState<LibraryApplyTarget | null>(
+    null,
+  );
   const [applyHandler, setApplyHandler] = useState<{
     fn: ApplyHandler;
   } | null>(null);
@@ -69,12 +80,15 @@ export default function CharacterLibraryProvider({
     refresh();
   }, [refresh]);
 
-  const openDrawer = useCallback(() => {
+  const openDrawer = useCallback((target?: LibraryApplyTarget) => {
+    setApplyTarget(target ?? null);
     setIsOpen(true);
   }, []);
 
   const closeDrawer = useCallback(() => {
     setIsOpen(false);
+    // 每次关闭都清掉目标，下一次点顶部按钮不会串到上一张卡。
+    setApplyTarget(null);
   }, []);
 
   const registerApply = useCallback((handler: ApplyHandler | null) => {
@@ -86,10 +100,11 @@ export default function CharacterLibraryProvider({
       if (!applyHandler) {
         return false;
       }
-      applyHandler.fn(entry);
+      applyHandler.fn(entry, applyTarget?.id ?? null);
+      setApplyTarget(null);
       return true;
     },
-    [applyHandler],
+    [applyHandler, applyTarget],
   );
 
   const value = useMemo(
@@ -102,6 +117,7 @@ export default function CharacterLibraryProvider({
       registerApply,
       applyEntry,
       canApply: applyHandler !== null,
+      targetLabel: applyTarget?.label ?? null,
     }),
     [
       characters,
@@ -112,6 +128,7 @@ export default function CharacterLibraryProvider({
       registerApply,
       applyEntry,
       applyHandler,
+      applyTarget,
     ],
   );
 

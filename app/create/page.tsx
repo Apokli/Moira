@@ -1154,16 +1154,25 @@ export default function CreatePage() {
     }
   }
 
-  function applyLibraryCharacter(entry: LibraryCharacter) {
+  function applyLibraryCharacter(
+    entry: LibraryCharacter,
+    targetId: string | null,
+  ) {
     if (!bible) {
       return;
     }
-    const target =
+    const fallback =
       bible.characters.find((character) => !collapsed.has(character.id)) ??
       bible.characters[0];
+    const requested =
+      targetId === null
+        ? undefined
+        : bible.characters.find((character) => character.id === targetId);
+    const target = requested ?? fallback;
     if (!target) {
       return;
     }
+    const targetMissing = targetId !== null && requested === undefined;
 
     setBible((previous) =>
       previous
@@ -1196,6 +1205,28 @@ export default function CreatePage() {
       [target.id]: entry.brief ?? "",
     }));
     setBriefErrors((previous) => ({ ...previous, [target.id]: null }));
+    setLibraryNotice((previous) => ({
+      ...previous,
+      [target.id]: targetMissing
+        ? "这张人物已经不在了，导入到了当前人物"
+        : null,
+    }));
+    // 导入后这张卡保持展开，并把它滚到视野里。
+    setCollapsed((previous) => {
+      if (!previous.has(target.id)) {
+        return previous;
+      }
+      const next = new Set(previous);
+      next.delete(target.id);
+      return next;
+    });
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        document
+          .getElementById(`character-card-${target.id}`)
+          ?.scrollIntoView({ block: "center", behavior: "smooth" });
+      });
+    });
     setErrors((previous) =>
       Object.fromEntries(
         Object.entries(previous).filter(
@@ -1520,6 +1551,30 @@ export default function CreatePage() {
       }
       return next;
     });
+  }
+
+  /** 顶部按钮：没有指定目标时落到第一张未收起的卡，没有就第一张。 */
+  function openLibraryWithFallback() {
+    if (!bible) {
+      openLibraryDrawer();
+      return;
+    }
+    const target =
+      bible.characters.find((character) => !collapsed.has(character.id)) ??
+      bible.characters[0];
+    if (!target) {
+      openLibraryDrawer();
+      return;
+    }
+    openLibraryDrawer({
+      id: target.id,
+      label: characterLabel(target, bible.characters.indexOf(target)),
+    });
+  }
+
+  /** 卡头按钮：这次取用只写到这张卡。 */
+  function openLibraryForCharacter(character: Character, index: number) {
+    openLibraryDrawer({ id: character.id, label: characterLabel(character, index) });
   }
 
   function focusField(key: string) {
@@ -2055,7 +2110,7 @@ export default function CreatePage() {
         <div className="flex flex-wrap items-center gap-3 rounded-md border border-line bg-surface/40 px-4 py-3">
           <button
             type="button"
-            onClick={openLibraryDrawer}
+            onClick={openLibraryWithFallback}
             className="flex min-h-[44px] items-center justify-center rounded-md border border-line px-4 text-sm text-muted transition-colors hover:border-accent/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
           >
             从人物库添加
@@ -2078,6 +2133,7 @@ export default function CreatePage() {
             return (
               <article
                 key={character.id}
+                id={`character-card-${character.id}`}
                 className={`rounded-md border bg-surface/50 ${
                   libraryFlashId === character.id
                     ? "border-accent/60 ring-2 ring-accent/60"
@@ -2100,12 +2156,20 @@ export default function CreatePage() {
                       {isCollapsed ? "展开" : "收起"}
                     </span>
                   </button>
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center justify-end gap-1">
                     {librarySaved[character.id] ? (
                       <span role="status" className="text-xs text-accent">
                         已存入
                       </span>
                     ) : null}
+                    <button
+                      type="button"
+                      onClick={() => openLibraryForCharacter(character, index)}
+                      aria-label={`从人物库导入到 ${heading}`}
+                      className="flex min-h-[44px] items-center justify-center rounded-md border border-line px-3 text-xs text-muted transition-colors hover:border-accent/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+                    >
+                      从人物库导入
+                    </button>
                     <button
                       type="button"
                       onClick={() => saveToLibrary(character)}
