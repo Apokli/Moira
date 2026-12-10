@@ -49,7 +49,7 @@ fake 上游联调时，先在外部进程环境里设置 `MOIRA_LLM=compat`、`M
 - 导演必须照办玩家的移动命令；人物不得用身体阻挡主角离开或前进。
 - 导演输出 `repeatKey`（4–8 字诉求标签），同一诉求最多出现两次；第三次先重试一次要求给结果，仍重复则接受并记 `director-repeat`。`task.want` 的字符重合度另按 `directorRepeat` 统计。
 - 导演输入带「本场已经落地的改变」（账本最近 8 条 `facts`）；新 `change` 与其中任一条重合 ≥ 0.6 会重试一次，要求写成真的状态变化。
-- 每拍必须有 `task.outcome`（`give` / `refuse` / `shift`）与写清具体内容的 `task.result`。同一诉求的第三拍必须是 `give` 或 `refuse`；上一拍已经给了结果后，下一拍必须换新 `repeatKey` 或 `shift`。
+- 每拍必须有 `task.outcome`（`give` / `refuse` / `shift`）与写清具体内容的 `task.result`。同一诉求的第三拍必须是 `give` 或 `refuse`；已经给过结果的 `repeatKey` 不许再捡回来，必须换新诉求或 `shift`。
 - 角色输入带 `task.outcome` / `task.result`，输出必须兑现：`give` → `gives` 非空，`refuse` → `refuses` 非空，`shift` → `action` 里能看出换了新事；没兑现会重试一次。
 - 执笔先写玩家的动作已经发生，再写别人怎么反应；正文要让读者能指出这一拍具体给了什么、拒了什么、或换到了什么新事。
 

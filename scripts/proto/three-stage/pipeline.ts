@@ -342,7 +342,7 @@ const DIRECTOR_LAND_RETRY =
   "系统判定：这一拍已经是同一个诉求的第三拍，outcome 却还是 shift。同一个诉求进入第三拍之前必须落到 give 或 refuse：要么让她真的交出一样具体的东西，要么明确拒绝并说清之后改谈什么；不许再用 shift 把话题挪开。";
 
 const DIRECTOR_TOPIC_RETRY =
-  "系统判定：上一拍已经给了结果（give 或 refuse），这一拍又追同一个 repeatKey。给了结果之后这一拍必须换新诉求或 shift，repeatKey 必须换新标签，change 必须是新的状态变化。";
+  "系统判定：这一拍的 repeatKey 在本场已经给过结果（give 或 refuse），这一拍又把它捡回来。已经落地过的诉求不许再追：必须换新诉求或 shift，repeatKey 必须换新标签，change 必须是新的状态变化。";
 
 const DIRECTOR_CHANGE_RETRY =
   "系统判定：这一拍的 change 和【本场已经落地的改变】里的某一条几乎一样，等于换词重复。change 必须写一个状态真的变了的改变：谁得到了什么、谁失去了什么、谁改了口、谁做了之前没做过的事。只换说法、换情绪、换人称不算。";
@@ -412,12 +412,20 @@ async function runDirector(
         );
       const previousKey = previousKeys[previousKeys.length - 1] ?? "";
       const previousOutcome = previousOutcomes[previousOutcomes.length - 1] ?? "";
+      const sameLabel = (a: string, b: string): boolean =>
+        a !== "" && b !== "" && (a === b || repetitionRatio(a, b) >= 0.5);
+      const landedKeyUsed = sameKey
+        ? previousKeys.some(
+            (key, index) =>
+              (previousOutcomes[index] === "give" ||
+                previousOutcomes[index] === "refuse") &&
+              sameLabel(key, beat.repeatKey),
+          )
+        : false;
       const followsLanded =
         (previousOutcome === "give" || previousOutcome === "refuse") &&
         sameKey &&
-        previousKey !== "" &&
-        (previousKey === beat.repeatKey ||
-          repetitionRatio(previousKey, beat.repeatKey) >= 0.5);
+        sameLabel(previousKey, beat.repeatKey);
 
       const issues: string[] = [];
       if (beat.task.result === "") {
@@ -429,7 +437,7 @@ async function runDirector(
       if (keyUses >= 2 && beat.task.outcome === "shift") {
         issues.push(DIRECTOR_LAND_RETRY);
       }
-      if (followsLanded) {
+      if (followsLanded || landedKeyUsed) {
         issues.push(DIRECTOR_TOPIC_RETRY);
       }
       if (changeRatio >= 0.6) {
