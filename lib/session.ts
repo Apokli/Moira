@@ -494,12 +494,7 @@ export function parseMind(raw: unknown, path = "mind"): Mind {
         ? record.mood.trim().slice(0, SESSION_LIMITS.mindMood)
         : "",
     view: readList(record.view, "view", SESSION_LIMITS.mindView),
-    // 旧存档只有 remembers：先并入 knows，别让已经记住的事丢掉。
-    knows: readList(
-      record.knows !== undefined ? record.knows : record.remembers,
-      "knows",
-      SESSION_LIMITS.mindKnows,
-    ),
+    knows: readList(record.knows, "knows", SESSION_LIMITS.mindKnows),
     owes: readList(record.owes, "owes", SESSION_LIMITS.mindOwes),
     state: readList(record.state, "state", SESSION_LIMITS.mindState),
     wanted: readList(record.wanted, "wanted", SESSION_LIMITS.mindWanted),

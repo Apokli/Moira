@@ -10,7 +10,6 @@ import { findEchoKind } from "../../../lib/llm/agents/echo";
 import {
   cloneLedgerV2,
   emptyLedgerV2,
-  parseMind,
   parseSession,
   type GameSession,
   type LedgerV2,
@@ -190,11 +189,6 @@ async function main(): Promise<void> {
   if (emptyLedgerV2().present.length !== 0) {
     fail("emptyLedgerV2 不是空 present");
   }
-  const legacyMind = parseMind({ remembers: ["旧事"] });
-  if (legacyMind.knows[0] !== "旧事") {
-    fail("旧存档的 remembers 没有并入 knows");
-  }
-
   // 八字段整份读回；多键、超限、类型不对都必须被当成坏一版。
   const character = bible.characters[1];
   if (character === undefined) {
