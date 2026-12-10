@@ -564,7 +564,8 @@ export default function SessionPlayer({
                 const isYou = id === protagonistId;
                 const sections: Array<[string, string[]]> = [
                   ["她怎么看主角", mind?.view ?? []],
-                  ["她记着的承诺/债/信息", mind?.remembers ?? []],
+                  ["她知道、会影响她行动的事", mind?.knows ?? []],
+                  ["她欠谁的 / 谁欠她的", mind?.owes ?? []],
                   ["她自己的处境", mind?.state ?? []],
                   ["她下一步想要什么", mind?.wanted ?? []],
                 ];
@@ -589,11 +590,20 @@ export default function SessionPlayer({
                       <>
                         <p className="mt-2 text-sm leading-relaxed text-ink">
                           <span className="text-muted">心情：</span>
-                          {thought?.mood.trim() ? thought.mood : "（这一拍没有留下）"}
+                          {mind?.mood.trim()
+                            ? mind.mood
+                            : thought?.mood.trim()
+                              ? thought.mood
+                              : "（这一拍没有留下）"}
                         </p>
                         <p className="mt-1 text-sm leading-relaxed text-ink">
-                          <span className="text-muted">想要：</span>
-                          {thought?.want.trim() ? thought.want : "（这一拍没有留下）"}
+                          <span className="text-muted">在哪：</span>
+                          {mind?.whereabouts.trim()
+                            ? mind.whereabouts
+                            : "（还没有）"}
+                        </p>
+                        <p className="mt-1 text-xs leading-relaxed text-muted">
+                          上次更新：第 {mind?.lastSeen ?? 0} 分钟
                         </p>
                         <div className="mt-3 space-y-2 border-t border-line pt-2">
                           {sections.map(([label, items]) => (

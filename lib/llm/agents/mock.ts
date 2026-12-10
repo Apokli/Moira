@@ -84,12 +84,18 @@ export function buildMockMind(input: CharacterInput): MindBeat {
       ? "把这一拍接住，不让他看出我在意"
       : like.slice(0, 30);
   const memory: Mind = {
+    mood: "有点意外，但不想让他看出来。",
     view:
       previous?.view.length === 1
         ? previous.view
         : ["他说话直，我一时没接住"],
-    remembers:
-      secret === "" ? [] : [secret.slice(0, 30)],
+    knows:
+      previous?.knows.length === 1
+        ? previous.knows
+        : secret === ""
+          ? []
+          : [secret.slice(0, 30)],
+    owes: previous?.owes ?? [],
     state: input.place.trim() === "" ? [] : [`还在${input.place.slice(0, 26)}`],
     wanted: previous?.wanted.length === 1 ? previous.wanted : [want],
     lastSeen: input.ledger.clockMinutes,

@@ -161,10 +161,14 @@ export function describeMind(mind: Mind): string {
   const list = (label: string, items: string[]): string[] =>
     items.length === 0 ? [`${label}：${EMPTY}`] : [`${label}：`, ...items.map((item) => `- ${item}`)];
   return [
+    `上一拍的心情：${value(mind.mood)}`,
     ...list("她怎么看主角", mind.view),
-    ...list("她记着的承诺、债、信息", mind.remembers),
+    ...list("她知道、会影响她行动的事", mind.knows),
+    ...list("她欠谁的 / 谁欠她的", mind.owes),
     ...list("她自己的处境", mind.state),
     ...list("她下一步想要什么", mind.wanted),
+    `外人看得见的处境：${value(mind.whereabouts)}`,
+    `上次更新：第 ${mind.lastSeen} 分钟`,
   ].join("\n");
 }
 

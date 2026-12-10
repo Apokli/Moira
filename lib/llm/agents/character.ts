@@ -13,13 +13,13 @@ import {
   value,
 } from "@/lib/llm/agents/shared";
 import type { MindBeat } from "@/lib/llm/agents/types";
-import { parseMind, SESSION_LIMITS } from "@/lib/session";
+import { SESSION_LIMITS } from "@/lib/session";
 import { runStage } from "@/lib/llm/agents/stage";
 
 export const CHARACTER_SYSTEM_PROMPT = [
   "你只扮演一个人物。你不是导演，也不是执笔；你只写这个人自己这一拍怎么想、怎么反应。只输出 JSON，不要 Markdown 代码块，不要解释。",
   "输出必须严格符合这个结构：",
-  '{"mood":"此刻什么心情（第一人称，一到两句）","want":"这一拍她想得到什么（一句，具体）","action":"她做了什么（可空字符串）","line":"她说了什么（可空字符串）","silent":"没说出口的（一句）","did":"这一拍造成的可见变化（可空字符串）","memory":{"view":["她怎么看主角"],"remembers":["她记着的承诺/债/信息"],"state":["她自己的处境"],"wanted":["她下一步想要什么"]}}',
+  '{"mood":"此刻什么心情（第一人称，一到两句，最多 40 字）","want":"这一拍她想得到什么（一句，具体）","action":"她做了什么（可空字符串）","line":"她说了什么（可空字符串）","silent":"没说出口的（一句）","did":"这一拍造成的可见变化（可空字符串）","memory":{"mood":"最近一拍的处境情绪（一句，≤40 字）","view":["她怎么看主角"],"knows":["她知道、会影响她行动的事（含听谁说的）"],"owes":["她欠谁的 / 谁欠她的"],"state":["她自己的处境"],"wanted":["她下一步想要什么"],"whereabouts":"外人看得见她在哪、在干什么（一句，≤30 字）"}}',
   "先有感受，再有动作；动作要从 mood 长出来。心情和动作对不上时，写她掩饰、把话咽回去、只动一下手指，不要写一件和心情无关的事。",
   "每个动作都要有当场理由，理由必须能在最近三场里指出一句；指不出来就不做，改成看他一眼、沉默、只回半句。",
   "别人的话先当话听：夸张、比喻、评价、挑衅是对她这个人的态度，不是行动指令。听到「你力气大得能把门拆了」，她听到的是「他怕我 / 他在捧我 / 他在试探我」，不是「拆门」。",
@@ -30,8 +30,11 @@ export const CHARACTER_SYSTEM_PROMPT = [
   "不许写主角的动作、台词、决定，也不许替主角想。你只写你自己这个人物。",
   "主角这一拍只做了玩家那一句里写出来的事。不要给主角补动作（点头、摇头、答应、站起来、伸手、走近），也不要写「他刚才点了头」这类没发生过的记忆；玩家没写，就当没发生。",
   "不要写别人的心理，也不要把别人的台词替他们说了。",
-  "她的记忆只由她自己的这次调用写，整份重写：过时的删掉，新记的加上。同一件还没变的事，保留上一拍的原句，不要换个说法再写一遍；只有真的变了才改写。每条不超过 30 字。",
-  "memory 里的 view 最多 3 条、remembers 最多 5 条、state 最多 2 条、wanted 最多 2 条。不要重复同一件事，也不要每拍把同一诉求换个说法再写一遍。",
+  "【你自己的记忆】是你这一拍唯一的状态来源：每次都要把 mood / view / knows / owes / state / wanted / whereabouts 整份重写回来。lastSeen 由系统记，不用输出。",
+  "最近三场原文只作语气和衔接参考，不许当状态来源；状态一律以【你自己的记忆】为准。",
+  "memory.mood ≤40 字；view ≤3 条、knows ≤5 条、owes ≤4 条、state ≤3 条、wanted ≤2 条；每条 ≤30 字；whereabouts ≤30 字。",
+  "view / knows / owes / state 是慢变量，只在真变了的时候改；mood 每拍写新的，wanted 是她自己的下一步。knows 是她知道什么，owes 是她欠谁 / 谁欠她，别混在一起。",
+  "同一件还没变的事，保留上一拍的原句，不要换个说法再写一遍；只有真的变了才改写。",
   "不要写未成年性内容、不要写现实政治、不要写真实伤害。",
 ].join("\n");
 
@@ -100,9 +103,9 @@ export function buildCharacterMessages(
   ];
 }
 
-function asRecord(value: unknown): Record<string, unknown> {
+function asRecord(value: unknown, path = "人物输出"): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error("人物输出必须是一个 JSON 对象。");
+    throw new Error(`${path}必须是一个 JSON 对象。`);
   }
   return value as Record<string, unknown>;
 }
@@ -111,11 +114,103 @@ function asText(value: unknown, max: number): string {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
 
+const MIND_KEYS = new Set([
+  "mood",
+  "view",
+  "knows",
+  "owes",
+  "state",
+  "wanted",
+  "whereabouts",
+]);
+const CHARACTER_KEYS = new Set([
+  "mood",
+  "want",
+  "action",
+  "line",
+  "silent",
+  "did",
+  "memory",
+]);
+
+function strictList(
+  value: unknown,
+  field: string,
+  max: number,
+): string[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`memory.${field} 必须是数组。`);
+  }
+  const result: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") {
+      throw new Error(`memory.${field} 的条目必须是字符串。`);
+    }
+    const text = item.trim();
+    if (text === "") {
+      throw new Error(`memory.${field} 不能有空条目。`);
+    }
+    if (text.length > SESSION_LIMITS.mindEntry) {
+      throw new Error(
+        `memory.${field} 的条目超过 ${SESSION_LIMITS.mindEntry} 字。`,
+      );
+    }
+    if (!result.includes(text)) {
+      result.push(text);
+    }
+  }
+  if (result.length > max) {
+    throw new Error(`memory.${field} 超过 ${max} 条。`);
+  }
+  return result;
+}
+
+/** 人物输出里的 memory 按定稿八字段校验；坏一版就重试，不偷偷截断。 */
+function parseMindStrict(raw: unknown, path: string): Mind {
+  const record = asRecord(raw, path);
+  for (const key of Object.keys(record)) {
+    if (!MIND_KEYS.has(key)) {
+      throw new Error(`${path} 出现未知字段 ${key}。`);
+    }
+  }
+  const mood = record.mood;
+  if (typeof mood !== "string" || mood.trim() === "") {
+    throw new Error(`${path}.mood 必须是非空字符串。`);
+  }
+  if (mood.trim().length > SESSION_LIMITS.mindMood) {
+    throw new Error(`${path}.mood 超过 ${SESSION_LIMITS.mindMood} 字。`);
+  }
+  const whereabouts = record.whereabouts;
+  if (typeof whereabouts !== "string") {
+    throw new Error(`${path}.whereabouts 必须是字符串。`);
+  }
+  if (whereabouts.trim().length > SESSION_LIMITS.whereabouts) {
+    throw new Error(
+      `${path}.whereabouts 超过 ${SESSION_LIMITS.whereabouts} 字。`,
+    );
+  }
+  return {
+    mood: mood.trim(),
+    view: strictList(record.view, "view", SESSION_LIMITS.mindView),
+    knows: strictList(record.knows, "knows", SESSION_LIMITS.mindKnows),
+    owes: strictList(record.owes, "owes", SESSION_LIMITS.mindOwes),
+    state: strictList(record.state, "state", SESSION_LIMITS.mindState),
+    wanted: strictList(record.wanted, "wanted", SESSION_LIMITS.mindWanted),
+    whereabouts: whereabouts.trim(),
+    lastSeen: 0,
+  };
+}
+
 export function parseCharacterOutput(
   raw: unknown,
   character: Character,
 ): MindBeat {
   const record = asRecord(raw);
+  for (const key of Object.keys(record)) {
+    if (!CHARACTER_KEYS.has(key)) {
+      throw new Error(`人物输出出现未知字段 ${key}。`);
+    }
+  }
   const mood = asText(record.mood, 200);
   const want = asText(record.want, 120);
   if (mood === "" || want === "") {
@@ -124,7 +219,7 @@ export function parseCharacterOutput(
   if (record.memory === undefined || record.memory === null) {
     throw new Error(`${character.name} 的输出缺少 memory。`);
   }
-  const memory: Mind = parseMind(
+  const memory = parseMindStrict(
     record.memory,
     `characters.${character.id}.memory`,
   );
@@ -141,7 +236,7 @@ export function parseCharacterOutput(
 }
 
 const CHARACTER_RETRY =
-  "上一版不符合人物输出格式。重写同一个人的这一拍：必须给 mood、want 和完整的 memory（view / remembers / state / wanted 四个数组），不要写别人的动作或台词。";
+  "上一版不符合人物输出格式。重写同一个人的这一拍：给 mood、want，以及完整的 memory（mood / view / knows / owes / state / wanted / whereabouts），不要多字段，不要写别人的动作或台词。";
 
 function memoryKey(text: string): string {
   return text.replace(/[\s，。！？、：；,.!?:;""''「」『』…—\-]/g, "");
@@ -219,10 +314,13 @@ function stabilizeMemory(previous: Mind | undefined, next: Mind): Mind {
   };
   return {
     ...next,
+    mood: next.mood || previous.mood,
     view: keep(previous.view, next.view),
-    remembers: keep(previous.remembers, next.remembers),
+    knows: keep(previous.knows, next.knows),
+    owes: keep(previous.owes, next.owes),
     state: keep(previous.state, next.state),
     wanted: keep(previous.wanted, next.wanted),
+    whereabouts: next.whereabouts || previous.whereabouts,
   };
 }
 
@@ -247,7 +345,10 @@ export async function runCharacterMind(
         ...memory,
         lastSeen: input.ledger.clockMinutes,
         whereabouts: (
-          input.cue.trim() || previous?.whereabouts || ""
+          memory.whereabouts ||
+          input.cue.trim() ||
+          previous?.whereabouts ||
+          ""
         ).slice(0, SESSION_LIMITS.whereabouts),
       },
     },

@@ -5,10 +5,12 @@
  */
 import { generateOpening } from "../../../lib/llm/generate";
 import { generateTurnV2 } from "../../../lib/llm/agents/turn";
+import { parseCharacterOutput } from "../../../lib/llm/agents/character";
 import { findEchoKind } from "../../../lib/llm/agents/echo";
 import {
   cloneLedgerV2,
   emptyLedgerV2,
+  parseMind,
   parseSession,
   type GameSession,
   type LedgerV2,
@@ -135,6 +137,12 @@ async function main(): Promise<void> {
     if (mind.whereabouts.trim() === "") {
       fail(`第 ${turn} 回合 n1 没有 whereabouts`);
     }
+    if (mind.mood.trim() === "") {
+      fail(`第 ${turn} 回合 n1 没有 mood`);
+    }
+    if (!Array.isArray(mind.knows) || !Array.isArray(mind.owes)) {
+      fail(`第 ${turn} 回合 n1 的 knows/owes 不是数组`);
+    }
     if (result.ledger.clockMinutes < ledger.clockMinutes) {
       fail(`第 ${turn} 回合 clockMinutes 倒退了`);
     }
@@ -181,6 +189,79 @@ async function main(): Promise<void> {
   );
   if (emptyLedgerV2().present.length !== 0) {
     fail("emptyLedgerV2 不是空 present");
+  }
+  const legacyMind = parseMind({ remembers: ["旧事"] });
+  if (legacyMind.knows[0] !== "旧事") {
+    fail("旧存档的 remembers 没有并入 knows");
+  }
+
+  // 八字段整份读回；多键、超限、类型不对都必须被当成坏一版。
+  const character = bible.characters[1];
+  if (character === undefined) {
+    fail("测试用人物不存在");
+    return;
+  }
+  const goodMemory = {
+    mood: "心里先热了一下",
+    view: ["他说话直"],
+    knows: ["他自己上楼"],
+    owes: [],
+    state: ["站在走廊"],
+    wanted: ["让他抬头"],
+    whereabouts: "走廊原位",
+  };
+  const parsed = parseCharacterOutput(
+    {
+      mood: "有点意外",
+      want: "看他反应",
+      action: "",
+      line: "",
+      silent: "",
+      did: "",
+      memory: goodMemory,
+    },
+    character,
+  );
+  if (parsed.memory.knows[0] !== "他自己上楼") {
+    fail("八字段 memory 没有读回 knows");
+  }
+  if (parsed.memory.lastSeen !== 0) {
+    fail("人物输出的 lastSeen 应留空由系统写");
+  }
+  const bad = [
+    { label: "未知键", memory: { ...goodMemory, remembers: [] } },
+    { label: "mood 超长", memory: { ...goodMemory, mood: "长".repeat(41) } },
+    {
+      label: "knows 超条数",
+      memory: { ...goodMemory, knows: ["一", "二", "三", "四", "五", "六"] },
+    },
+    { label: "whereabouts 缺失", memory: { ...goodMemory, whereabouts: undefined } },
+    {
+      label: "knows 类型不对",
+      memory: { ...goodMemory, knows: "他自己上楼" },
+    },
+  ];
+  for (const item of bad) {
+    let threw = false;
+    try {
+      parseCharacterOutput(
+        {
+          mood: "有点意外",
+          want: "看他反应",
+          action: "",
+          line: "",
+          silent: "",
+          did: "",
+          memory: item.memory,
+        },
+        character,
+      );
+    } catch {
+      threw = true;
+    }
+    if (!threw) {
+      fail(`人物输出校验漏掉了：${item.label}`);
+    }
   }
 }
 

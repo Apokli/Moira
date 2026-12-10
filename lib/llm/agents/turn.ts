@@ -52,8 +52,10 @@ export interface TurnResultV2 {
 
 function emptyMind(): Mind {
   return {
+    mood: "",
     view: [],
-    remembers: [],
+    knows: [],
+    owes: [],
     state: [],
     wanted: [],
     lastSeen: 0,

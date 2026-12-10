@@ -399,9 +399,11 @@ function buildContinuity(
         continue;
       }
       lines.push(
-        `  - T${record.turn} 想要：${mind.wanted.join("；") || "（空）"} / 记着：${
-          mind.remembers.join("；") || "（空）"
-        }`,
+        `  - T${record.turn} 心情：${mind.mood || "（空）"} / 想要：${
+          mind.wanted.join("；") || "（空）"
+        } / 知道：${mind.knows.join("；") || "（空）"} / 欠：${
+          mind.owes.join("；") || "（空）"
+        } / 在哪：${mind.whereabouts || "（空）"}`,
       );
     }
     // 相邻回合：原句保留是连续性，换说法重复才是要压的抖动。

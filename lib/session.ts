@@ -35,18 +35,22 @@ export interface Ledger {
 
 /** v2：一个人物自己的记忆。只有她自己的那一次调用能写。 */
 export interface Mind {
+  /** 最近一拍的处境情绪，≤40 字。 */
+  mood: string;
   /** 她怎么看主角，≤3。 */
   view: string[];
-  /** 她记着的承诺/债/信息，≤5。 */
-  remembers: string[];
-  /** 她自己的处境，≤2。 */
+  /** 她知道、会影响她行动的事，≤5。 */
+  knows: string[];
+  /** 她欠谁的 / 谁欠她的，≤4。 */
+  owes: string[];
+  /** 她自己的处境，≤3。 */
   state: string[];
   /** 她下一步想要什么，≤2。 */
   wanted: string[];
-  /** 她上次被更新时的 clockMinutes，整数。 */
-  lastSeen: number;
   /** 外人看得见的一句处境；导演可用来判断她在哪。 */
   whereabouts: string;
+  /** 她上次被更新时的 clockMinutes，整数。 */
+  lastSeen: number;
 }
 
 /** v2：场景时钟上会自己往前走的外部事件。 */
@@ -125,11 +129,13 @@ export const SESSION_LIMITS = {
   cast: 8,
   hint: 90,
   mindEntry: 30,
+  mindMood: 40,
   mindView: 3,
-  mindRemembers: 5,
-  mindState: 2,
+  mindKnows: 5,
+  mindOwes: 4,
+  mindState: 3,
   mindWanted: 2,
-  whereabouts: 80,
+  whereabouts: 30,
   recap: 3,
   clock: 3,
 } as const;
@@ -483,12 +489,18 @@ export function parseMind(raw: unknown, path = "mind"): Mind {
     return result;
   };
   return {
+    mood:
+      typeof record.mood === "string"
+        ? record.mood.trim().slice(0, SESSION_LIMITS.mindMood)
+        : "",
     view: readList(record.view, "view", SESSION_LIMITS.mindView),
-    remembers: readList(
-      record.remembers,
-      "remembers",
-      SESSION_LIMITS.mindRemembers,
+    // 旧存档只有 remembers：先并入 knows，别让已经记住的事丢掉。
+    knows: readList(
+      record.knows !== undefined ? record.knows : record.remembers,
+      "knows",
+      SESSION_LIMITS.mindKnows,
     ),
+    owes: readList(record.owes, "owes", SESSION_LIMITS.mindOwes),
     state: readList(record.state, "state", SESSION_LIMITS.mindState),
     wanted: readList(record.wanted, "wanted", SESSION_LIMITS.mindWanted),
     lastSeen: readClockMinutes(record.lastSeen),

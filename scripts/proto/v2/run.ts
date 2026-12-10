@@ -155,13 +155,16 @@ function appendMindFiles(
     const thought = thoughts[id];
     const lines: string[] = [
       `## 第 ${turn} 回合 · ${place.trim() === "" ? "（未写地点）" : place}`,
-      `- 心情：${thought?.mood.trim() ?? "（这一拍没有留下）"}`,
+      `- 心情：${mind.mood || thought?.mood.trim() || "（这一拍没有留下）"}`,
       `- 想要：${thought?.want.trim() ?? "（这一拍没有留下）"}`,
+      `- 在哪：${mind.whereabouts || "（空）"}`,
+      `- 上次更新：第 ${mind.lastSeen} 分钟`,
       "- 记忆：",
       ...(mind.view.length === 0
         ? ["  - 她怎么看主角：（空）"]
         : mind.view.map((item) => `  - 她怎么看主角：${item}`)),
-      ...mind.remembers.map((item) => `  - 她记着：${item}`),
+      ...mind.knows.map((item) => `  - 她知道：${item}`),
+      ...mind.owes.map((item) => `  - 她欠 / 欠她：${item}`),
       ...mind.state.map((item) => `  - 处境：${item}`),
       ...mind.wanted.map((item) => `  - 想要：${item}`),
       "",

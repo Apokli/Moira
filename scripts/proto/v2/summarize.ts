@@ -239,11 +239,13 @@ function main(): void {
         .filter((item) => item.mind !== undefined);
       for (const { turn, mind } of entries) {
         lines.push(
-          `- T${turn} 怎么看主角：${mind.view.join("；") || "（空）"}；记着：${
-            mind.remembers.join("；") || "（空）"
+          `- T${turn} 心情：${mind.mood || "（空）"}；怎么看主角：${
+            mind.view.join("；") || "（空）"
+          }；知道：${mind.knows.join("；") || "（空）"}；欠：${
+            mind.owes.join("；") || "（空）"
           }；处境：${mind.state.join("；") || "（空）"}；想要：${
             mind.wanted.join("；") || "（空）"
-          }`,
+          }；在哪：${mind.whereabouts || "（空）"}`,
         );
       }
       let rephrased = 0;
