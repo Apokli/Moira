@@ -9,6 +9,44 @@ const QUOTED_IN_OUTPUT = /「[^」]*」|“[^”]*”/g;
 const HAN_RUN = /[\u3400-\u4dbf\u4e00-\u9fff]+/g;
 const MIN_QUOTE_ECHO = 8;
 
+/** 与 lib/llm/turn.ts 同一张窄词表：宁可放过，也不误判。 */
+const MOVE_SIGNAL = /去|走|来|进|出|上|下|回|到|离开|带|跟|搬|过去|这边|那边/;
+
+export function hasMoveSignal(input: string): boolean {
+  return MOVE_SIGNAL.test(input);
+}
+
+/** 最长公共子串长度。 */
+export function longestCommonSubstringLength(a: string, b: string): number {
+  if (a === "" || b === "") {
+    return 0;
+  }
+  let previous = new Array<number>(b.length + 1).fill(0);
+  let best = 0;
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = new Array<number>(b.length + 1).fill(0);
+    for (let j = 1; j <= b.length; j += 1) {
+      if (a[i - 1] === b[j - 1]) {
+        current[j] = previous[j - 1] + 1;
+        if (current[j] > best) {
+          best = current[j];
+        }
+      }
+    }
+    previous = current;
+  }
+  return best;
+}
+
+/** 两个诉求的字符重合度：最长公共子串 ÷ 较短者长度。 */
+export function repetitionRatio(a: string, b: string): number {
+  const shorter = Math.min(a.length, b.length);
+  if (shorter === 0) {
+    return 0;
+  }
+  return longestCommonSubstringLength(a, b) / shorter;
+}
+
 function countMatches(text: string, pattern: RegExp): number {
   const global = new RegExp(pattern.source, "g");
   return [...text.matchAll(global)].length;
@@ -71,6 +109,15 @@ export interface TurnMetrics {
   advancement: AdvancementSignal;
   chars: number;
   paragraphs: number;
+  /** 本回合结束后 place 或 time 仍为空。 */
+  placeMissing: boolean;
+  /** 玩家输入是否命中移动窄词表。 */
+  playerMoveSignal: boolean;
+  /** 没命中移动信号时视为照办；命中了就看 place/time 是否真的变。 */
+  playerMoveHonored: boolean;
+  /** 导演 task.want 与上一回合的重合度 ≥ 0.6。 */
+  directorRepeat: boolean;
+  directorRepeatRatio: number;
 }
 
 export interface MetricsInput {
@@ -81,6 +128,8 @@ export interface MetricsInput {
   after: Ledger;
   /** 角色这一拍实际让出的东西；引擎 A 没有这一项。 */
   gives?: string[];
+  currentWant?: string;
+  previousWant?: string;
 }
 
 function conditionChanged(before: Ledger, after: Ledger): boolean {
@@ -114,6 +163,15 @@ export function measureTurn(input: MetricsInput): TurnMetrics {
     advancement.gives,
   ].filter(Boolean).length;
 
+  const playerMoveSignal = hasMoveSignal(input.playerInput);
+  const ratio =
+    input.currentWant !== undefined &&
+    input.previousWant !== undefined &&
+    input.currentWant !== "" &&
+    input.previousWant !== ""
+      ? repetitionRatio(input.currentWant, input.previousWant)
+      : 0;
+
   return {
     echoMeta: countMatches(text, META_ECHO),
     echoQuote: countQuoteEcho(input.paragraphs, input.playerInput),
@@ -122,6 +180,12 @@ export function measureTurn(input: MetricsInput): TurnMetrics {
     advancement,
     chars: input.paragraphs.reduce((sum, item) => sum + item.length, 0),
     paragraphs: input.paragraphs.length,
+    placeMissing:
+      input.after.place.trim() === "" || input.after.time.trim() === "",
+    playerMoveSignal,
+    playerMoveHonored: !playerMoveSignal || advancement.moved,
+    directorRepeat: ratio >= 0.6,
+    directorRepeatRatio: Math.round(ratio * 100) / 100,
   };
 }
 

@@ -29,6 +29,56 @@ function genderLabel(gender: Character["gender"]): string {
   return "未写";
 }
 
+/** 第三人称代词；没写性别时不用猜，直接让执笔用名字。 */
+export function pronounOf(character: Character): string {
+  if (character.gender === "female") {
+    return "她";
+  }
+  if (character.gender === "male") {
+    return "他";
+  }
+  return "未定（用名字）";
+}
+
+/**
+ * 找玩家控制的主角。设定本身没有这个字段；创建向导约定第一个人物就是主角，
+ * 所以默认取 characters[0]，显式传入 id 或名字时优先用它。
+ */
+export function pickProtagonist(
+  bible: WorldBible,
+  requested: string | undefined,
+): Character | null {
+  const wanted = requested?.trim() ?? "";
+  if (wanted !== "") {
+    const found = bible.characters.find(
+      (character) => character.id === wanted || character.name === wanted,
+    );
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return bible.characters[0] ?? null;
+}
+
+/**
+ * 给执笔的只读代词表。主角由参数指定（没指定时见 pickProtagonist）。
+ * 只给 id / 名字 / 代词 / 是否主角，不给性格与秘密。
+ */
+export function describePronounTable(
+  bible: WorldBible,
+  protagonistId: string,
+): string {
+  return [
+    "id | 名字 | 代词 | 是否主角",
+    ...bible.characters.map(
+      (character) =>
+        `${character.id} | ${character.name} | ${pronounOf(character)} | ${
+          character.id === protagonistId ? "是" : "否"
+        }`,
+    ),
+  ].join("\n");
+}
+
 /** 一个人物的八栏；导演与角色 agent 共用同一份格式。 */
 export function characterFieldLines(character: Character): string[] {
   return [
@@ -74,27 +124,38 @@ export function recentText(recent: string[][]): string {
 export const DIRECTOR_SYSTEM_PROMPT = [
   "你是「导演」，只决定这一回合怎么走，不写正文，也不写账本。只输出 JSON，不要 Markdown 代码块，不要解释。",
   "输出必须严格符合这个结构：",
-  '{"beat":{"who":["人物id"],"task":{"id":"人物id","want":"这一拍她要达到的具体结果","how":"用什么手段去压"},"change":"这一回合必须发生的改变","hook":"留给下一拍的钩子","scene":"继续 或 收尾"}}',
+  '{"beat":{"who":["人物id"],"task":{"id":"人物id","want":"这一拍她要达到的具体结果","how":"用什么手段去压"},"repeatKey":"这一拍核心诉求的短标签，4–8 字；同一件事必须一直用同一个标签","change":"这一回合必须发生的改变","hook":"留给下一拍的钩子","scene":"继续 或 收尾"}}',
   "导演只负责四件事：",
   "1. 推进：这一回合必须比上一回合往前走一步，不能原地重复同一个要求。",
   "2. 谁出手：who 只能从在场人物里选 1–2 个，写人物 id，不要写名字或占位符。",
-  "3. 这一拍必须有什么改变：change 写一件外部可见、不可撤销的改变——交出一样东西、做了一步实质推进、答应或拒绝到底、立场或关系变了。只把同一个要求再问一遍不算改变。",
+  "3. 这一拍必须有什么改变：change 写一件外部可见、不可撤销的新改变——交出一样东西、做了一步实质推进、答应或拒绝到底、立场或关系变了。不能是上一回合那件事换种说法；同一个诉求（同一件要对方承认或说清的事）一场戏里最多出现两次，第三次必须直接给结果：给、拒、或改成明确条件。",
+  "repeatKey 是这一拍核心诉求的短标签（4–8 字，例如「逼认那一眼」「要一句准话」）。同一件事不管换多少种说法，repeatKey 必须一模一样；换了新诉求才换标签。前两拍的标签会列在下面，先看清再用。",
   "4. 什么时候收尾：scene 只写「继续」或「收尾」；只有这一场已经没有可推进的下一拍时才写「收尾」。",
+  "玩家这一回合写下的动作是命令，必须照办：玩家写「往前走」「带我看看操场」，这一拍就得真的移动，不许安排任何角色拦住他、拖住他、要求他先答话。",
+  "玩家控制的人物是主角，玩家原话里的「我」就是他。who 里只选其他在场人物，不许把主角写进 who，也不许替主角安排台词或动作。",
+  "不许把玩家写的动作改派给别人：玩家写「我转身往前走」，就不能写成别人先走、主角跟上；这一拍必须以主角的动作已经发生为起点。",
+  "主角在移动或离开时，change 必须写他真的到了新位置；人物只能跟着走、在走动中说话，不能拦住他，也不能要求他先答话再走。",
+  "人物不得用身体阻挡主角离开或前进；可以把话说得更急、跟着走、边走边说。",
   "task 只给 who 里的一个人：want 是她这一拍要拿到的具体结果；how 是她准备用的手段，要和她的能力、喜好一致。",
   "hook 是留给下一拍的钩子，一句；没有就写空串。",
 ].join("\n");
 
 export interface DirectorInput {
   bible: WorldBible;
+  protagonistId: string;
   ledger: Ledger;
   recent: string[][];
   input: string;
   presentIds: string[];
+  previousWants: string[];
 }
 
 export function buildDirectorMessages(input: DirectorInput): ChatMessage[] {
   const present = input.bible.characters.filter((character) =>
     input.presentIds.includes(character.id),
+  );
+  const protagonist = input.bible.characters.find(
+    (character) => character.id === input.protagonistId,
   );
   const presentText =
     present.length === 0
@@ -116,6 +177,11 @@ export function buildDirectorMessages(input: DirectorInput): ChatMessage[] {
         "【设定摘要】",
         describeWorld(input.bible),
         "",
+        "【玩家控制的人物】",
+        protagonist === undefined
+          ? "（未指定；玩家原话里的「我」就是主角）"
+          : `${protagonist.name}（id：${protagonist.id}）——玩家原话里的「我」就是他。这一回合的动作已经由他做完，who 不要选他，也不要替他写台词或动作。`,
+        "",
         "【在场人物】",
         presentText,
         "",
@@ -127,6 +193,13 @@ export function buildDirectorMessages(input: DirectorInput): ChatMessage[] {
         "",
         "【玩家这一回合的原话】",
         input.input,
+        "",
+        "【本场已经用过的诉求（同一诉求最多两次；出现两次的，这一拍必须给结果）】",
+        input.previousWants.length === 0
+          ? "（这是第一拍，还没有用过诉求）"
+          : input.previousWants
+              .map((want, index) => `${index + 1}. ${want}`)
+              .join("\n"),
       ].join("\n"),
     },
   ];
@@ -141,12 +214,15 @@ export const CHARACTER_SYSTEM_PROMPT = [
   "2. 力度逐回合加重：试探 → 明说 → 动手；不要三回合都停在同一个力度。",
   "3. 不复述玩家刚说的话，不引用玩家原句，不转播「你刚才说」「这两个字」这类元话语。",
   "4. 只知道自己知道的事；账本里没写、你的设定里也没有的信息，不要凭空说出来。",
-  "5. 不许安排地点或时间，不许替玩家决定去哪、什么时候走。",
+  "5. 你要做的事必须在玩家动作的方向上发生：他要走，你就跟着走，或在走动中说；不许把人按住不让走。",
+  "6. 不许安排地点、时间或下一次见面，不许替玩家决定去哪、什么时候走。",
+  "7. 玩家控制的是主角，玩家原话里的「我」就是他；不要替他行动，也不要让他按你的意思做事。",
   "action 写别人看得见的动作；line 写你说出口的话；silent 写没说出口的潜台词；gives 和 refuses 只写这一拍实际让出或拒绝的东西。",
 ].join("\n");
 
 export interface CharacterInput {
   character: Character;
+  protagonistName: string;
   member: LedgerCast | undefined;
   recent: string[][];
   input: string;
@@ -188,6 +264,9 @@ export function buildCharacterMessages(input: CharacterInput): ChatMessage[] {
         "【玩家这一回合的原话】",
         input.input,
         "",
+        "【玩家控制的人物】",
+        `${input.protagonistName}。玩家原话里的「我」就是他；不要替他行动，也不要让他按你的意思做事。`,
+        "",
         "【导演给你的这一拍】",
         `想要的结果：${value(input.task.want)}`,
         `准备用的手段：${value(input.task.how)}`,
@@ -201,11 +280,16 @@ export const WRITER_SYSTEM_PROMPT = [
   "输出沿用现有回合格式：",
   '{"scene":{"paragraphs":["…"]},"update":{"place":"…","time":"…","cast":[{"id":"从设定里照抄的 id","at":"…","doing":"…","wantsNow":"…","knows":["此刻仍然成立的信息"],"owes":["此刻仍然被欠或欠着的"],"condition":"…"}],"facts_add":["…"],"rules_used_add":[{"rule":"…","cost":"…"}],"open_add":["…"],"open_done":["…"]},"hint":"…","ending":null}',
   "正文：第三人称，3–5 段，每段 1–400 字，中文。",
+  "正文里每个人的代词都以【代词表（只读）】为准，全篇一致；主角用名字或表里的代词。不要凭感觉默认「他」。",
+  "主角的动作只用玩家原话里的；不要给主角添加玩家没写的动作或台词，也不要让别人先动、把主角晾在后面。",
+  "玩家写下的动作要先被写出来（他已经在走、已经出门），再写别人怎么反应；不许颠倒成「被拦住所以没走成」。",
   "不复述玩家原话，不写「你刚才说」「这两个字」「重复了一遍」这类元话语，也不写「他该怎么办」这类反问收尾。",
+  "同一个诉求（同一件要对方承认或说清的事）一场戏里最多出现两次，第三次必须直接给结果：给、拒、或改成明确条件。",
   "把每个角色的 action、line 缝进正文；台词尽量保留角色原话，只做必要的衔接润色。silent 只当潜台词，不要直接写成心理旁白。",
   "如果角色给出了 gives 或 refuses，要在正文里让玩家看见这个让出或拒绝；没有给出的东西不要替角色给。",
   "账本只有你写：",
-  "- facts_add 每回合最多 2 条，只写以后不得推翻的新事实；place/time 只在玩家明确移动或时间真的过去时才改。",
+  "- update 必须带非空的 place 与 time。第一回合按设定里的第一个场景与最近原文推断出一个具体地点和时间；之后沿用上一回合的值，只有玩家明确移动或按了快进才改。玩家明确移动时，place 必须写成移动后的具体位置，不能继续用旧地点。",
+  "- facts_add 每回合最多 2 条，只写以后不得推翻的新事实。",
   "- cast 的 knows/owes 每回合整份重写（最多 12 / 8 条），删掉过时和重复的；condition 只写伤、醉、被通缉这类当下状态。",
   "- open_add 一个悬念只写一条；已经收束的旧线头放进 open_done。",
   "- update 里没有变化的字段可以省略；数组没有内容时给空数组。",
@@ -276,6 +360,9 @@ export interface WriterCharacterLine {
 }
 
 export interface WriterInput {
+  bible: WorldBible;
+  protagonistId: string;
+  playerMoved: boolean;
   ledger: Ledger;
   recent: string[][];
   input: string;
@@ -308,17 +395,43 @@ export function buildWriterMessages(input: WriterInput): ChatMessage[] {
         "【角色这一拍给出的】",
         characterText,
         "",
+        "【代词表（只读）】",
+        describePronounTable(input.bible, input.protagonistId),
+        "",
+        "【第一个场景（只用于推断地点与时间）】",
+        value(input.bible.firstScene),
+        "",
         "【账本】",
         describeLedgerLite(
           input.ledger,
           new Map(input.characters.map((item) => [item.id, item.name])),
         ),
         "",
+        "【账本现有地点与时间（玩家没移动就原样写回）】",
+        `place：${value(input.ledger.place)}`,
+        `time：${value(input.ledger.time)}`,
+        ...(input.playerMoved
+          ? [
+              "",
+              "【玩家这一回合移动了】",
+              `place 必须写成移动后的新位置，不能还是「${value(
+                input.ledger.place,
+              )}」；在旧地点后面接上具体位置，或直接写下一个地点。`,
+            ]
+          : []),
+        "",
         "【最近 3 场原文】",
         recentText(input.recent),
         "",
         "【玩家这一回合的原话】",
         input.input,
+        "",
+        "【玩家控制的人物】",
+        `${
+          input.bible.characters.find(
+            (character) => character.id === input.protagonistId,
+          )?.name ?? "主角"
+        }——玩家原话里的「我」就是他。正文第 1 段必须先写他已经做完这个动作，再写别人怎么反应；不许让别人先动把他晾在后面，也不许加玩家没写的台词。`,
         "",
         "【本场已有段落】",
         input.currentParagraphs.length === 0

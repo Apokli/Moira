@@ -20,10 +20,9 @@ npx -y tsx@4.23.15 scripts/proto/three-stage/run.ts \
 
 `--engine a` 跑现有引擎。两次跑完后，`--out` 目录里会有：
 
+- `turns-a.jsonl` / `turns-b.jsonl`：每回合一条，含完整正文、完整账本、该回合 beat / 角色输出、耗时、token、自动检出与 `violations`。
+- `summary.md`：两边的指标表、第 4/7/10 回合正文原文、B 引擎的 beat 与角色原始 JSON 样例、总 token、失败次数与违规回合。
 - 只改 `summary.md` 时加 `--summary-only --out <dir>`，不会再调模型。
-
-- `turns-a.jsonl` / `turns-b.jsonl`：每回合一条，含完整正文、完整账本、该回合 beat / 角色输出、耗时、token 与自动检出。
-- `summary.md`：两边的指标表、第 4/7/10 回合正文原文、B 引擎的 beat 与角色原始 JSON 样例、总 token 与失败次数。
 
 fake 上游联调时，先在外部进程环境里设置 `MOIRA_LLM=compat`、`MOIRA_LLM_BASE_URL`、`MOIRA_LLM_API_KEY`、`MOIRA_LLM_MODEL`；`run.ts` 不会覆盖已经存在的环境变量，也不会把私有文件内容写进仓库。
 
@@ -35,10 +34,23 @@ fake 上游联调时，先在外部进程环境里设置 `MOIRA_LLM=compat`、`M
 - **记账腔**：`你欠我`、`我给的`、`我认`、`准许`、`不算数`、`再给一次`、`这是最后一次` 在正文里的出现次数。
 - **催场**：`走吧`、`跟我来`、`快点`、`不早了`、`明天`、`改天`、`下次` 只在人物台词里统计；引擎 A 的台词从正文引号里取，引擎 B 直接取角色输出的 `line`。
 - **推进信号**：四项里成立几项——本回合 `facts` 增加、`place` 或 `time` 变化、在场人物 `condition` 变化、任一角色 `gives` 非空。引擎 A 没有 `gives`，这一项恒为否。
+- **`placeMissing`**：本回合结束后 `place` 或 `time` 仍为空。
+- **`playerMoveHonored`**：玩家输入命中与 `lib/llm/turn.ts` 相同的移动窄词表时，本回合 `place` 或 `time` 是否真的变了；没变写进 `violations` 的 `player-move-ignored`。
+- **`directorRepeat`**：导演 `task.want` 与上一回合的最长公共子串 ÷ 较短者长度 ≥ 0.6；命中写进 `violations` 的 `director-repeat`。
 - **字数**：本回合正文总字数与段数。
+
+## 针对 B 的硬规则
+
+- 执笔输入带一张只读代词表（`id / 名字 / 代词 / 是否主角`，第一个角色按创建向导约定视为主角），正文代词以表为准。
+- 导演与角色都知道「玩家控制的是谁」：玩家原话里的「我」就是主角；主角不写进 `beat.who`，也不由角色 agent 代演。
+- `update` 必须带非空 `place` / `time`：第一回合从第一个场景推断，之后沿用上一回合，只有玩家明确移动或快进才改。为空会重试；玩家移动了而 `place` 没变也会重试一次，仍不行则沿用旧值并在 `violations` 记 `place-empty` / `player-move-ignored`。
+- 导演必须照办玩家的移动命令；人物不得用身体阻挡主角离开或前进。
+- 导演输出 `repeatKey`（4–8 字诉求标签），同一诉求最多出现两次；第三次先重试一次要求给结果，仍重复则接受并记 `director-repeat`。`task.want` 的字符重合度另按 `directorRepeat` 统计。
+- 执笔先写玩家的动作已经发生，再写别人怎么反应。
 
 ## 失败兜底
 
-导演解析失败两次：记一条 `stage-failed`，这一回合导演任务置空、跳过角色调用，执笔照常跑。
+导演解析失败三次：记一条 `stage-failed`，这一回合导演任务置空、跳过角色调用，执笔照常跑。
 角色解析失败两次：只跳过这个角色，其他角色与执笔继续。
-执笔解析失败两次：记一条 `stage-failed`，本回合用占位正文与空账本增量继续，整轮实验不中断。
+执笔解析失败三次：记一条 `stage-failed`，本回合用占位正文与空账本增量继续，整轮实验不中断。
+`place-empty` 属于兜底（不算阶段失败），会写进该回合的 `violations`。

@@ -5,7 +5,7 @@ import path from "node:path";
 import { generateTurn } from "../../../lib/llm/turn";
 import type { Ledger, LedgerUpdate } from "../../../lib/session";
 import { parseWorldBible, type WorldBible } from "../../../lib/world";
-import { measureTurn, type TurnMetrics } from "./metrics";
+import { measureTurn, repetitionRatio, type TurnMetrics } from "./metrics";
 import {
   installUsageRecorder,
   runTurn,
@@ -44,6 +44,12 @@ interface TurnRecord {
   gives: string[];
   metrics: TurnMetrics;
   failures: StageFailure[];
+  violations: TurnViolation[];
+}
+
+interface TurnViolation {
+  code: "place-empty" | "player-move-ignored" | "director-repeat";
+  detail: string;
 }
 
 interface Options {
@@ -184,6 +190,23 @@ function metricRow(record: TurnRecord): string {
   ]
     .filter((item) => item !== "")
     .join("+");
+  const maybe = metrics as Partial<TurnMetrics>;
+  const placeMissing =
+    maybe.placeMissing === undefined ? "—" : maybe.placeMissing ? "是" : "否";
+  const move =
+    maybe.playerMoveSignal === undefined
+      ? "—"
+      : !maybe.playerMoveSignal
+        ? "无移动"
+        : maybe.playerMoveHonored
+          ? "照办"
+          : "违规";
+  const repeat =
+    maybe.directorRepeat === undefined
+      ? "—"
+      : maybe.directorRepeat
+        ? `是(${(maybe.directorRepeatRatio ?? 0).toFixed(2)})`
+        : `否(${(maybe.directorRepeatRatio ?? 0).toFixed(2)})`;
   return [
     record.turn,
     fmtSeconds(record.ms),
@@ -193,19 +216,22 @@ function metricRow(record: TurnRecord): string {
     metrics.bookkeeping,
     metrics.nudge,
     `${metrics.advancement.count}/4${advancing === "" ? "" : `（${advancing}）`}`,
+    placeMissing,
+    move,
+    repeat,
     metrics.chars,
     metrics.paragraphs,
   ].join(" | ");
 }
 
 function tableHeader(): string {
-  return "回合 | 耗时s | prompt | completion | 复读meta/quote | 记账腔 | 催场 | 推进信号 | 字数 | 段数";
+  return "回合 | 耗时s | prompt | completion | 复读meta/quote | 记账腔 | 催场 | 推进信号 | placeMissing | 玩家移动 | 导演重复 | 字数 | 段数";
 }
 
 function tableBody(records: TurnRecord[]): string[] {
   return [
     tableHeader(),
-    "--- | --- | --- | --- | --- | --- | --- | --- | --- | ---",
+    "--- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---",
     ...records.map((record) => `| ${metricRow(record)} |`),
   ];
 }
@@ -293,6 +319,34 @@ function buildSummary(outDir: string): void {
 
   const all = [...a, ...b];
   if (all.length > 0) {
+    const violations = all.flatMap((record) =>
+      (record.violations ?? []).map((violation) => ({
+        ...violation,
+        engine: record.engine,
+        turn: record.turn,
+      })),
+    );
+    lines.push("## 违规与兜底", "");
+    for (const code of [
+      "place-empty",
+      "player-move-ignored",
+      "director-repeat",
+    ] as const) {
+      const hits = violations.filter((item) => item.code === code);
+      lines.push(
+        `- ${code}：${
+          hits.length === 0
+            ? "无"
+            : hits
+                .map((item) => `${item.engine.toUpperCase()} T${item.turn}（${item.detail}）`)
+                .join("；")
+        }`,
+      );
+    }
+    lines.push("");
+  }
+
+  if (all.length > 0) {
     const failures = all.flatMap((record) => record.failures);
     const stageCounts = new Map<string, number>();
     for (const failure of failures) {
@@ -367,6 +421,8 @@ async function main(): Promise<void> {
 
   let ledger = initialLedger(bible);
   const recent: string[][] = [];
+  const previousWants: string[] = [];
+  const previousKeys: string[] = [];
 
   for (let index = 0; index < turns; index += 1) {
     const turn = index + 1;
@@ -412,6 +468,7 @@ async function main(): Promise<void> {
             gives: [],
           }),
           failures,
+          violations: [],
         };
       } catch (error) {
         const ms = Date.now() - started;
@@ -443,10 +500,19 @@ async function main(): Promise<void> {
             gives: [],
           }),
           failures,
+          violations: [],
         };
       }
     } else {
-      const result = await runTurn({ bible, ledger: before, recent, input, turn });
+      const result = await runTurn({
+        bible,
+        ledger: before,
+        recent,
+        input,
+        turn,
+        previousWants: [...previousWants],
+        previousKeys: [...previousKeys],
+      });
       const ms = Date.now() - started;
       ledger = result.ledger;
       const gives = result.characters
@@ -455,6 +521,53 @@ async function main(): Promise<void> {
       const dialogueLines = result.characters
         .map((item) => item.output?.line ?? "")
         .filter((item) => item !== "");
+      const metrics = measureTurn({
+        paragraphs: result.paragraphs,
+        playerInput: input,
+        dialogueLines,
+        before,
+        after: ledger,
+        gives,
+        currentWant: result.beat?.task.want,
+        previousWant: previousWants[previousWants.length - 1] ?? "",
+      });
+      const violations: TurnViolation[] = [];
+      if (result.placeUsedFallback) {
+        violations.push({
+          code: "place-empty",
+          detail: "执笔没有给出非空 place/time，已用上一回合或第一个场景兜底",
+        });
+      }
+      if (metrics.playerMoveSignal && !metrics.playerMoveHonored) {
+        violations.push({
+          code: "player-move-ignored",
+          detail: `玩家写了「${input}」，但 place/time 没有变化`,
+        });
+      }
+      if (metrics.directorRepeat) {
+        violations.push({
+          code: "director-repeat",
+          detail: `与上一回合 task.want 重合度 ${metrics.directorRepeatRatio}`,
+        });
+      }
+      const beatKey = result.beat?.repeatKey ?? "";
+      const keyUses =
+        beatKey === ""
+          ? 0
+          : previousKeys.filter(
+              (key) =>
+                key !== "" &&
+                (key === beatKey || repetitionRatio(key, beatKey) >= 0.5),
+            ).length;
+      if (
+        keyUses >= 2 &&
+        !violations.some((item) => item.code === "director-repeat")
+      ) {
+        violations.push({
+          code: "director-repeat",
+          detail: `repeatKey「${beatKey}」在本场已出现 ${keyUses + 1} 拍`,
+        });
+      }
       record = {
         engine: "b",
         turn,
@@ -479,15 +592,9 @@ async function main(): Promise<void> {
         update: result.update,
         factsAdded: addedFacts(before, ledger),
         gives,
-        metrics: measureTurn({
-          paragraphs: result.paragraphs,
-          playerInput: input,
-          dialogueLines,
-          before,
-          after: ledger,
-          gives,
-        }),
+        metrics,
         failures: result.failures,
+        violations,
       };
     }
 
@@ -495,12 +602,16 @@ async function main(): Promise<void> {
     while (recent.length > 3) {
       recent.shift();
     }
+    if (options.engine === "b" && record.beat !== null) {
+      previousWants.push(record.beat.task.want);
+      previousKeys.push(record.beat.repeatKey);
+    }
     fs.appendFileSync(outFile, `${JSON.stringify(record)}\n`, "utf8");
 
     console.log(
       `[${options.engine}] turn ${turn}/${turns} ${(
         record.ms / 1000
-      ).toFixed(1)}s tokens=${record.tokens.prompt}+${record.tokens.completion} failures=${record.failures.length}`,
+      ).toFixed(1)}s tokens=${record.tokens.prompt}+${record.tokens.completion} failures=${record.failures.length} violations=${record.violations.length}`,
     );
   }
 

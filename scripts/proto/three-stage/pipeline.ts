@@ -10,9 +10,11 @@ import {
   buildCharacterMessages,
   buildDirectorMessages,
   buildWriterMessages,
+  pickProtagonist,
   type ChatMessage,
   type WriterCharacterLine,
 } from "./prompts";
+import { hasMoveSignal, repetitionRatio } from "./metrics";
 
 const DEFAULT_BASE_URL = "https://api.deepseek.com/v1";
 const DEFAULT_MODEL = "deepseek-flash";
@@ -27,6 +29,7 @@ export interface BeatTask {
 export interface Beat {
   who: string[];
   task: BeatTask;
+  repeatKey: string;
   change: string;
   hook: string;
   scene: "继续" | "收尾";
@@ -53,6 +56,7 @@ export type StageName = "director" | "character" | "writer" | "generate";
 export interface StageFailure {
   stage: StageName;
   characterId?: string;
+  code?: string;
   error: string;
 }
 
@@ -62,6 +66,10 @@ export interface RunTurnInput {
   recent: string[][];
   input: string;
   turn: number;
+  /** 前两拍的 task.want，按时间顺序，越靠后越近。 */
+  previousWants?: string[];
+  /** 前两拍的 repeatKey，与 previousWants 对齐。 */
+  previousKeys?: string[];
 }
 
 export interface RunTurnResult {
@@ -74,6 +82,8 @@ export interface RunTurnResult {
   characters: CharacterRun[];
   stageMs: Partial<Record<"director" | "characters" | "writer", number>>;
   failures: StageFailure[];
+  /** 执笔没给 place/time，已用上一回合或设定推断兜底。 */
+  placeUsedFallback: boolean;
 }
 
 /* ------------------------------------------------------------------ */
@@ -232,7 +242,11 @@ function readText(record: Record<string, unknown> | null, key: string): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function parseBeat(raw: unknown, presentIds: string[]): Beat {
+function parseBeat(
+  raw: unknown,
+  presentIds: string[],
+  protagonistId: string,
+): Beat {
   const root = asRecord(raw);
   const beat = asRecord(root?.beat);
   if (beat === null) {
@@ -243,12 +257,15 @@ function parseBeat(raw: unknown, presentIds: string[]): Beat {
   const who = [
     ...new Set(
       rawWho.filter(
-        (item): item is string => typeof item === "string" && known.has(item),
+        (item): item is string =>
+          typeof item === "string" &&
+          known.has(item) &&
+          item !== protagonistId,
       ),
     ),
   ].slice(0, 2);
   if (who.length === 0) {
-    throw new Error("beat.who 里没有合法的在场人物 id");
+    throw new Error("beat.who 里没有合法的非主角在场人物");
   }
   const task = asRecord(beat.task);
   const taskId = readText(task, "id");
@@ -267,6 +284,7 @@ function parseBeat(raw: unknown, presentIds: string[]): Beat {
       want,
       how: readText(task, "how"),
     },
+    repeatKey: readText(beat, "repeatKey"),
     change,
     hook: readText(beat, "hook"),
     scene: readText(beat, "scene") === "收尾" ? "收尾" : "继续",
@@ -300,31 +318,65 @@ function parseCharacterOutput(raw: unknown): CharacterOutput {
 /* B 引擎：导演 → 角色 agent → 执笔。                                 */
 /* ------------------------------------------------------------------ */
 
+const DIRECTOR_REPEAT_RETRY =
+  "系统判定：这一拍的 repeatKey 在本场已经出现过两次以上，超过「同一诉求最多两次」的上限。这一拍禁止再要同一个结果：task.want 必须换成完全不同的事（离开、换话题、提出新要求），change 必须写成结果——沈知行已经回答、明确拒绝、或她改成条件；不许再写「逼他说清/认下来/答一句」。repeatKey 必须换新标签。如果再写同一个诉求，这一拍作废。";
+
 async function runDirector(
   input: RunTurnInput,
   presentIds: string[],
   failures: StageFailure[],
 ): Promise<Beat | null> {
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
+  const previousWants = input.previousWants ?? [];
+  const previousKeys = input.previousKeys ?? [];
+  let correctionSent = false;
+  let lastGood: Beat | null = null;
+
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
-      const raw = await callModel(
-        buildDirectorMessages({
-          bible: input.bible,
-          ledger: input.ledger,
-          recent: input.recent,
-          input: input.input,
-          presentIds,
-        }),
-        700,
+      const messages = buildDirectorMessages({
+        bible: input.bible,
+        protagonistId: pickProtagonist(input.bible, undefined)?.id ?? "",
+        ledger: input.ledger,
+        recent: input.recent,
+        input: input.input,
+        presentIds,
+        previousWants,
+      });
+      const attemptMessages = correctionSent
+        ? [...messages, { role: "user" as const, content: DIRECTOR_REPEAT_RETRY }]
+        : messages;
+      const raw = await callModel(attemptMessages, 700);
+      const beat = parseBeat(
+        raw,
+        presentIds,
+        pickProtagonist(input.bible, undefined)?.id ?? "",
       );
-      return parseBeat(raw, presentIds);
+      lastGood = beat;
+
+      const sameKey =
+        beat.repeatKey !== "" &&
+        previousKeys.filter(
+          (key) =>
+            key !== "" &&
+            (key === beat.repeatKey ||
+              repetitionRatio(key, beat.repeatKey) >= 0.5),
+        ).length >= 2;
+      const wantRatio = previousWants.reduce(
+        (best, want) => Math.max(best, repetitionRatio(beat.task.want, want)),
+        0,
+      );
+      if (!correctionSent && (sameKey || wantRatio >= 0.6)) {
+        correctionSent = true;
+        continue;
+      }
+      return beat;
     } catch (error) {
-      if (attempt === 2) {
+      if (attempt === 3) {
         failures.push({ stage: "director", error: errorText(error) });
       }
     }
   }
-  return null;
+  return lastGood;
 }
 
 async function runCharacter(
@@ -347,6 +399,8 @@ async function runCharacter(
         const raw = await callModel(
           buildCharacterMessages({
             character,
+            protagonistName:
+              pickProtagonist(input.bible, undefined)?.name ?? "主角",
             member,
             recent: input.recent,
             input: input.input,
@@ -367,6 +421,38 @@ async function runCharacter(
   return { id, name, output, ms: Date.now() - started, failure };
 }
 
+const WRITER_PLACE_RETRY =
+  "上一次的 update 缺 place 或 time。这一次必须写出非空的 place 和 time：玩家这一回合明确移动了，就把 place 写成移动后的新位置；没有移动就原样沿用【账本现有地点与时间】里的值。第一回合用【第一个场景】里的具体地点和一个具体时间。";
+
+const PLACE_HINTS = [
+  "教学楼走廊",
+  "走廊",
+  "教室",
+  "宿舍",
+  "食堂",
+  "楼梯间",
+  "楼梯",
+  "门口",
+  "操场",
+  "办公室",
+  "房间",
+  "大厅",
+  "院子",
+  "街道",
+];
+
+function fallbackPlaceTime(input: RunTurnInput): {
+  place: string;
+  time: string;
+} {
+  const place =
+    input.ledger.place.trim() ||
+    PLACE_HINTS.find((hint) => input.bible.firstScene.includes(hint)) ||
+    "第一个场景";
+  const time = input.ledger.time.trim() || "第一场开场";
+  return { place, time };
+}
+
 async function runWriter(
   input: RunTurnInput,
   beat: Beat | null,
@@ -377,8 +463,13 @@ async function runWriter(
   update: LedgerUpdate;
   ending: string | null;
   hint: string | null;
+  placeUsedFallback: boolean;
 }> {
+  const protagonist = pickProtagonist(input.bible, undefined);
   const messages = buildWriterMessages({
+    bible: input.bible,
+    protagonistId: protagonist?.id ?? "",
+    playerMoved: hasMoveSignal(input.input),
     ledger: input.ledger,
     recent: input.recent,
     input: input.input,
@@ -388,48 +479,106 @@ async function runWriter(
   });
 
   let lastError: unknown = null;
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
+  let placeUsedFallback = false;
+  const suggested = fallbackPlaceTime(input);
+  const placeRetry = `${WRITER_PLACE_RETRY}这一次 place 至少写到「${suggested.place}」，time 至少写到「${suggested.time}」；缺任何一个都算无效输出。`;
+  const moveSignal = hasMoveSignal(input.input);
+  const unchanged = (update: LedgerUpdate): boolean =>
+    (update.place ?? "").trim() === input.ledger.place.trim() &&
+    (update.time ?? "").trim() === input.ledger.time.trim();
+  const moveRetry = (place: string): string =>
+    `玩家这一回合明确移动了（「${input.input}」），但 update 的 place 还是「${place}」，等于没照办。这一次必须把 place 写成移动后的新位置：在「${place}」后面接上具体位置（例如「${place}·靠近楼梯口的一段」），或者直接写下一个地点；time 只能往前推，不能原样照抄。`;
+
+  let retryContent = placeRetry;
+
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const attemptMessages =
+      attempt === 1
+        ? messages
+        : [...messages, { role: "user" as const, content: retryContent }];
     try {
-      const raw = await callModel(messages, 2200);
+      const raw = await callModel(attemptMessages, 3000);
+      let parsed: {
+        paragraphs: string[];
+        update: LedgerUpdate;
+        ending: string | null;
+        hint: string | null;
+      };
+      let missingHint = false;
       try {
-        const parsed = parseTurnOutput(raw, input.bible);
-        return {
-          paragraphs: parsed.paragraphs,
-          update: parsed.update,
-          ending: parsed.ending,
-          hint: parsed.hint,
-        };
+        parsed = parseTurnOutput(raw, input.bible);
       } catch (error) {
-        if (error instanceof MissingHintError) {
-          failures.push({ stage: "writer", error: "缺少 hint，已用空串兜底" });
-          return {
-            paragraphs: error.paragraphs,
-            update: error.update,
-            ending: error.ending,
-            hint: "",
-          };
+        if (!(error instanceof MissingHintError)) {
+          throw error;
         }
-        throw error;
+        missingHint = true;
+        parsed = {
+          paragraphs: error.paragraphs,
+          update: error.update,
+          ending: error.ending,
+          hint: "",
+        };
       }
+
+      const hasPlace = (parsed.update.place ?? "").trim() !== "";
+      const hasTime = (parsed.update.time ?? "").trim() !== "";
+      if ((!hasPlace || !hasTime) && attempt < 3) {
+        retryContent = placeRetry;
+        lastError = new Error("place/time 为空");
+        continue;
+      }
+      if (moveSignal && unchanged(parsed.update) && attempt < 3) {
+        retryContent = moveRetry(parsed.update.place ?? input.ledger.place);
+        lastError = new Error("玩家移动了但 place/time 没变");
+        continue;
+      }
+
+      let update = parsed.update;
+      if (!hasPlace || !hasTime) {
+        const fallback = fallbackPlaceTime(input);
+        update = {
+          ...update,
+          place: hasPlace ? update.place : fallback.place,
+          time: hasTime ? update.time : fallback.time,
+        };
+        placeUsedFallback = true;
+      }
+      if (missingHint) {
+        failures.push({ stage: "writer", error: "缺少 hint，已用空串兜底" });
+      }
+      return {
+        paragraphs: parsed.paragraphs,
+        update,
+        ending: parsed.ending,
+        hint: parsed.hint,
+        placeUsedFallback,
+      };
     } catch (error) {
       lastError = error;
-      if (attempt === 2) {
+      retryContent = `上一次返回不是合法 JSON（${errorText(error)}）。只输出一个 JSON 对象，键为 scene / update / hint，不要 Markdown 代码块，不要解释。${WRITER_PLACE_RETRY}`;
+      if (attempt === 3) {
         failures.push({ stage: "writer", error: errorText(error) });
       }
     }
   }
+
+  const fallback = fallbackPlaceTime(input);
   return {
     paragraphs: [`（本回合执笔失败，未生成正文：${errorText(lastError)}）`],
-    update: {},
+    update: { place: fallback.place, time: fallback.time },
     ending: null,
     hint: "",
+    placeUsedFallback: true,
   };
 }
 
 /** 跑一整回合 B：导演定节拍 → 角色回应 → 执笔成文并写账本。 */
 export async function runTurn(input: RunTurnInput): Promise<RunTurnResult> {
   const failures: StageFailure[] = [];
-  const presentIds = input.ledger.cast.map((member) => member.id);
+  const protagonistId = pickProtagonist(input.bible, undefined)?.id ?? "";
+  const presentIds = input.ledger.cast
+    .map((member) => member.id)
+    .filter((id) => id !== protagonistId);
 
   const directorStarted = Date.now();
   const beat = await runDirector(input, presentIds, failures);
@@ -469,5 +618,6 @@ export async function runTurn(input: RunTurnInput): Promise<RunTurnResult> {
       writer: writerMs,
     },
     failures,
+    placeUsedFallback: written.placeUsedFallback,
   };
 }
