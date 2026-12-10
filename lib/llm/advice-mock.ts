@@ -115,10 +115,10 @@ function templatesFor(
       ];
     case "character":
       switch (target.field) {
-        case "wants":
+        case "likes":
           return [
             {
-              why: "「想要什么」要能在这一场戏里被看见，给个期限。",
+              why: "「喜好」要能在这一场戏里被看见，给个期限。",
               proposal: compose(value, "，而且必须在今晚之前拿到手。", 120),
             },
             {
@@ -130,14 +130,14 @@ function templatesFor(
               ),
             },
           ];
-        case "fears":
+        case "weaknesses":
           return [
             {
-              why: "害怕的东西要能解释他为什么不去要。",
+              why: "弱点要能解释他为什么不去要。",
               proposal: compose(value, "；可他更怕别人看出这一点。", 120),
             },
             {
-              why: "把害怕落到一个具体的人身上，冲突才有对象。",
+              why: "把弱点落到一个具体的人身上，冲突才有对象。",
               proposal: compose(
                 value,
                 "，尤其怕那个人当面把它说破。",
@@ -145,10 +145,10 @@ function templatesFor(
               ),
             },
           ];
-        case "knows":
+        case "secrets":
           return [
             {
-              why: "信息差决定张力；让他知道一件不能说的事。",
+              why: "信息差决定张力；让他藏着一件不能说的事。",
               proposal: compose(
                 value,
                 "；他还知道那件事是谁做的，却一直没说。",
@@ -156,22 +156,22 @@ function templatesFor(
               ),
             },
             {
-              why: "误以为的事比知道的事更能推着人行动。",
+              why: "秘密最好能被人拿来交换或威胁。",
               proposal: compose(
                 value,
-                "；他误以为对方早就知道，其实对方什么都不知道。",
+                "；这件事一旦被说破，他就没有退路了。",
                 120,
               ),
             },
           ];
-        case "savesEffort":
+        case "abilities":
           return [
             {
-              why: "省力的习惯最好会让他付出代价。",
-              proposal: compose(value, "；这个习惯迟早会让他错过一次机会。", 120),
+              why: "能力最好会让他付出代价。",
+              proposal: compose(value, "；这个本事迟早会让他错过一次机会。", 120),
             },
             {
-              why: "把一个抽象性格换成一个可重复的小动作。",
+              why: "把一个抽象本事换成一个可重复的小动作。",
               proposal: compose(
                 value,
                 "；每次犹豫之前，他都会先把袖口折两折。",
@@ -179,33 +179,33 @@ function templatesFor(
               ),
             },
           ];
-        case "body":
+        case "looks":
           return [
             {
-              why: "外形只写会反复用到的细节，别写全套肖像。",
-              proposal: compose(value, "；左手小指少了一截。", 120),
+              why: "外貌只写会反复用到的细节，别写全套肖像。",
+              proposal: compose(value, "；左手小指少了一截。", 200),
             },
             {
               why: "让身体细节参与行动，而不是停在描写里。",
               proposal: compose(
                 value,
                 "；走路时总把重心压在右边，跑起来会慢半拍。",
-                120,
+                200,
               ),
             },
           ];
-        case "identity":
+        case "personality":
           return [
             {
-              why: "身份要能直接解释他为什么出现在第一个场景里。",
-              proposal: compose(value, "；他靠替人守夜换一点钱。", 60),
+              why: "性格要能直接解释他为什么出现在第一个场景里。",
+              proposal: compose(value, "；他靠替人守夜换一点钱。", 160),
             },
             {
-              why: "把身份和他的欲望接上，人物才不是一个标签。",
+              why: "把性格和他的喜好接上，人物才不是一个标签。",
               proposal: compose(
                 value,
                 "；这份差事是他唯一能接近那个人的理由。",
-                60,
+                160,
               ),
             },
           ];
@@ -301,12 +301,12 @@ export function buildMockAdvice(
       priority.push({
         kind: "character",
         characterId: firstCharacter.id,
-        field: "wants",
+        field: "likes",
       });
       priority.push({
         kind: "character",
         characterId: firstCharacter.id,
-        field: "fears",
+        field: "weaknesses",
       });
     }
     const firstRelationship = bible.relationships.items[0];

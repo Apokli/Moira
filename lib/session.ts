@@ -998,6 +998,14 @@ export function emptyLedger(): Ledger {
   };
 }
 
+function removeKey(): void {
+  try {
+    getStorage()?.removeItem(SESSION_KEY);
+  } catch {
+    // 存储不可用时没有可清的内容。
+  }
+}
+
 /** 读会话；缺失、损坏或结构不对都不抛异常。 */
 export function loadSession(): SessionLoadResult {
   try {
@@ -1012,6 +1020,7 @@ export function loadSession(): SessionLoadResult {
     const raw: unknown = JSON.parse(rawText);
     return { status: "ready", session: parseSession(raw) };
   } catch {
+    removeKey();
     return { status: "invalid" };
   }
 }

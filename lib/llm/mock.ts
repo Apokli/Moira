@@ -75,7 +75,7 @@ export function buildMockOpening(bible: WorldBible): {
     paragraphs.length = 4;
   }
 
-  const wants = bible.characters[0]?.wants.trim() ?? "";
+  const likes = bible.characters[0]?.likes.trim() ?? "";
   const ledger: Ledger = {
     place: trim(place, 80),
     time: "故事开始的时候",
@@ -83,20 +83,20 @@ export function buildMockOpening(bible: WorldBible): {
       id: character.id,
       at: trim(place, 80),
       doing: "刚到场",
-      wantsNow: trim(character.wants, 80),
+      wantsNow: trim(character.likes, 80),
       knows:
-        character.knows.trim() === ""
+        character.secrets.trim() === ""
           ? []
-          : [trim(character.knows, 80)],
+          : [trim(character.secrets, 80)],
       owes: [],
       condition: "",
     })),
     facts: [],
     rules: [],
     open:
-      wants === ""
+      likes === ""
         ? []
-        : [trim(`${primary}想要的：${wants}`, 80)],
+        : [trim(`${primary}想要的：${likes}`, 80)],
     turn: 0,
   };
 
@@ -203,7 +203,7 @@ export function buildMockTurn(
             {
               id: castId,
               doing: advance ? "刚换了场景" : trim(`刚做完：${action}`, 80),
-              wantsNow: trim(bible.characters[0]?.wants ?? "", 80),
+              wantsNow: trim(bible.characters[0]?.likes ?? "", 80),
               knows: [trim(`稽核组第 ${turn + 3} 天后来查账`, 80)],
               owes: turn >= 8 ? [trim("欠茶摊三块钱", 80)] : [],
             },

@@ -226,7 +226,7 @@ export default function CharacterLibraryDrawer() {
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm text-ink">{entry.name}</p>
                     <p className="truncate text-xs text-muted">
-                      {firstLine(entry.identity) || "（还没写身份）"}
+                      {firstLine(entry.personality) || "（还没写性格）"}
                     </p>
                   </div>
                   <button

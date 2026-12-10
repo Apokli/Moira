@@ -93,12 +93,12 @@ export async function POST(request: Request) {
   const character: PolishCharacter = {
     name,
     gender: readGender(rawCharacter.gender),
-    identity: readText(rawCharacter, "identity"),
-    wants: readText(rawCharacter, "wants"),
-    fears: readText(rawCharacter, "fears"),
-    knows: readText(rawCharacter, "knows"),
-    savesEffort: readText(rawCharacter, "savesEffort"),
-    body: readText(rawCharacter, "body"),
+    personality: readText(rawCharacter, "personality"),
+    looks: readText(rawCharacter, "looks"),
+    abilities: readText(rawCharacter, "abilities"),
+    likes: readText(rawCharacter, "likes"),
+    weaknesses: readText(rawCharacter, "weaknesses"),
+    secrets: readText(rawCharacter, "secrets"),
   };
 
   if (

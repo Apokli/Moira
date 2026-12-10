@@ -10,22 +10,22 @@ import type { Gender } from "@/lib/world";
 export interface PolishCharacter extends Record<CharacterField, string> {
   name: string;
   gender: Gender;
-  identity: string;
-  wants: string;
-  fears: string;
-  knows: string;
-  savesEffort: string;
-  body: string;
+  personality: string;
+  looks: string;
+  abilities: string;
+  likes: string;
+  weaknesses: string;
+  secrets: string;
 }
 
-/** 提示词里解释各栏的顺序，按交接单：body → identity → wants → fears → knows → savesEffort。 */
+/** 提示词里解释各栏的顺序，与编辑器一致。 */
 const PROMPT_FIELD_ORDER: readonly CharacterField[] = [
-  "body",
-  "identity",
-  "wants",
-  "fears",
-  "knows",
-  "savesEffort",
+  "personality",
+  "looks",
+  "abilities",
+  "likes",
+  "weaknesses",
+  "secrets",
 ];
 
 export const POLISH_SYSTEM_PROMPT_LINES: readonly string[] = [

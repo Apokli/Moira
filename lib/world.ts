@@ -24,12 +24,12 @@ export interface Character {
   name: string;
   /** 旧草稿没有这个字段，读取时按空字符串处理。 */
   gender: Gender;
-  identity: string;
-  wants: string;
-  fears: string;
-  knows: string;
-  savesEffort: string;
-  body: string;
+  personality: string;
+  looks: string;
+  abilities: string;
+  likes: string;
+  weaknesses: string;
+  secrets: string;
   /**
    * 这张卡在人物库里的来源 id；只用来覆盖同一条，不替代卡片自己的 id。
    * 旧草稿没有这个字段。
@@ -70,12 +70,12 @@ export const WORLD_LIMITS = {
   rule: 80,
   characters: 6,
   characterName: 20,
-  identity: 60,
-  wants: 120,
-  fears: 120,
-  knows: 120,
-  savesEffort: 120,
-  body: 200,
+  personality: 160,
+  looks: 200,
+  abilities: 120,
+  likes: 120,
+  weaknesses: 120,
+  secrets: 120,
   relationships: 4,
   tension: 120,
   debt: 120,
@@ -300,16 +300,24 @@ function parseCharacter(
       max: WORLD_LIMITS.characterName,
     }),
     gender: asGender(record.gender, `${path}.gender`),
-    identity: asText(record.identity, `${path}.identity`, WORLD_LIMITS.identity),
-    wants: asText(record.wants, `${path}.wants`, WORLD_LIMITS.wants),
-    fears: asText(record.fears, `${path}.fears`, WORLD_LIMITS.fears),
-    knows: asText(record.knows, `${path}.knows`, WORLD_LIMITS.knows),
-    savesEffort: asText(
-      record.savesEffort,
-      `${path}.savesEffort`,
-      WORLD_LIMITS.savesEffort,
+    personality: asText(
+      record.personality,
+      `${path}.personality`,
+      WORLD_LIMITS.personality,
     ),
-    body: asText(record.body, `${path}.body`, WORLD_LIMITS.body),
+    looks: asText(record.looks, `${path}.looks`, WORLD_LIMITS.looks),
+    abilities: asText(
+      record.abilities,
+      `${path}.abilities`,
+      WORLD_LIMITS.abilities,
+    ),
+    likes: asText(record.likes, `${path}.likes`, WORLD_LIMITS.likes),
+    weaknesses: asText(
+      record.weaknesses,
+      `${path}.weaknesses`,
+      WORLD_LIMITS.weaknesses,
+    ),
+    secrets: asText(record.secrets, `${path}.secrets`, WORLD_LIMITS.secrets),
     libraryId: parseLibraryId(record.libraryId),
   };
 }

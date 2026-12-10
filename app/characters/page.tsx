@@ -71,12 +71,12 @@ function emptyForm(): EditorForm {
   return {
     name: "",
     gender: "",
-    identity: "",
-    wants: "",
-    fears: "",
-    knows: "",
-    savesEffort: "",
-    body: "",
+    personality: "",
+    looks: "",
+    abilities: "",
+    likes: "",
+    weaknesses: "",
+    secrets: "",
   };
 }
 
@@ -85,12 +85,12 @@ function formFor(entry: LibraryCharacter): EditorForm {
     id: entry.id,
     name: entry.name,
     gender: entry.gender,
-    identity: entry.identity,
-    wants: entry.wants,
-    fears: entry.fears,
-    knows: entry.knows,
-    savesEffort: entry.savesEffort,
-    body: entry.body,
+    personality: entry.personality,
+    looks: entry.looks,
+    abilities: entry.abilities,
+    likes: entry.likes,
+    weaknesses: entry.weaknesses,
+    secrets: entry.secrets,
     image: entry.image,
   };
 }
@@ -265,12 +265,12 @@ export default function CharactersPage() {
         id: form.id,
         name: form.name,
         gender: form.gender,
-        identity: form.identity,
-        wants: form.wants,
-        fears: form.fears,
-        knows: form.knows,
-        savesEffort: form.savesEffort,
-        body: form.body,
+        personality: form.personality,
+        looks: form.looks,
+        abilities: form.abilities,
+        likes: form.likes,
+        weaknesses: form.weaknesses,
+        secrets: form.secrets,
         image: form.image,
       });
       refresh();
@@ -422,7 +422,8 @@ export default function CharactersPage() {
   }
 
   const canPolishAll =
-    form !== null && (form.name.trim() !== "" || form.identity.trim() !== "");
+    form !== null &&
+    (form.name.trim() !== "" || form.personality.trim() !== "");
 
   function openPolishAll() {
     if (!form || !canPolishAll || polishing) {
@@ -472,12 +473,12 @@ export default function CharactersPage() {
           character: {
             name: form.name,
             gender: form.gender,
-            identity: form.identity,
-            wants: form.wants,
-            fears: form.fears,
-            knows: form.knows,
-            savesEffort: form.savesEffort,
-            body: form.body,
+            personality: form.personality,
+            looks: form.looks,
+            abilities: form.abilities,
+            likes: form.likes,
+            weaknesses: form.weaknesses,
+            secrets: form.secrets,
           },
           fields: target.fields,
           ...(trimmedDirection !== "" ? { direction: trimmedDirection } : {}),
@@ -768,7 +769,7 @@ export default function CharactersPage() {
                   </div>
                   <textarea
                     id={`character-${field}`}
-                    rows={field === "body" || field === "identity" ? 3 : 2}
+                    rows={field === "personality" || field === "looks" ? 3 : 2}
                     value={form[field]}
                     maxLength={item.limit}
                     onChange={(event) =>
@@ -927,7 +928,7 @@ export default function CharactersPage() {
                       {GENDER_LABELS[entry.gender]}
                     </p>
                     <p className="mt-1 truncate text-sm text-muted">
-                      {firstLine(entry.identity) || "（还没写身份）"}
+                      {firstLine(entry.personality) || "（还没写性格）"}
                     </p>
                   </div>
                 </div>

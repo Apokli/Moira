@@ -27,6 +27,10 @@ import {
   type LibraryCharacter,
 } from "@/lib/character-library";
 import {
+  CHARACTER_FIELDS,
+  type CharacterField,
+} from "@/lib/character-fields";
+import {
   SESSION_LIMITS,
   cloneLedger,
   parseLedger,
@@ -66,14 +70,6 @@ const STEP_LABELS: ReadonlyArray<{ step: StepNumber; label: string }> = [
   { step: 3, label: "人物" },
   { step: 4, label: "确认" },
 ];
-
-type CharacterTextField =
-  | "identity"
-  | "wants"
-  | "fears"
-  | "knows"
-  | "savesEffort"
-  | "body";
 
 type RelationshipTextField = "tension" | "debt";
 
@@ -116,12 +112,12 @@ function createEmptyCharacter(): Character {
     id: crypto.randomUUID(),
     name: "",
     gender: "",
-    identity: "",
-    wants: "",
-    fears: "",
-    knows: "",
-    savesEffort: "",
-    body: "",
+    personality: "",
+    looks: "",
+    abilities: "",
+    likes: "",
+    weaknesses: "",
+    secrets: "",
   };
 }
 
@@ -221,17 +217,14 @@ function validateStep(step: StepNumber, bible: WorldBible): ValidationIssue[] {
     }
 
     const checks: Array<{
-      field: CharacterTextField;
+      field: CharacterField;
       limit: number;
       label: string;
-    }> = [
-      { field: "identity", limit: WORLD_LIMITS.identity, label: "谁、多大、干什么" },
-      { field: "wants", limit: WORLD_LIMITS.wants, label: "想要什么" },
-      { field: "fears", limit: WORLD_LIMITS.fears, label: "害怕什么" },
-      { field: "knows", limit: WORLD_LIMITS.knows, label: "知道什么" },
-      { field: "savesEffort", limit: WORLD_LIMITS.savesEffort, label: "怎么省力" },
-      { field: "body", limit: WORLD_LIMITS.body, label: "外形或身体的一句话" },
-    ];
+    }> = CHARACTER_FIELDS.map((item) => ({
+      field: item.field,
+      limit: item.limit,
+      label: item.label,
+    }));
 
     characters.forEach((character, index) => {
       const prefix = `第 ${index + 1} 个人物`;
@@ -944,7 +937,7 @@ export default function CreatePage() {
 
   function updateCharacterText(
     id: string,
-    field: CharacterTextField,
+    field: CharacterField,
     value: string,
   ) {
     setBible((previous) =>
@@ -1017,12 +1010,12 @@ export default function CreatePage() {
         id: character.libraryId,
         name: character.name,
         gender: character.gender,
-        identity: character.identity,
-        wants: character.wants,
-        fears: character.fears,
-        knows: character.knows,
-        savesEffort: character.savesEffort,
-        body: character.body,
+        personality: character.personality,
+        looks: character.looks,
+        abilities: character.abilities,
+        likes: character.likes,
+        weaknesses: character.weaknesses,
+        secrets: character.secrets,
       });
       refreshLibrary();
       // 记住库里的 id：之后再存就是覆盖同一条，而不是新增。
@@ -1077,12 +1070,12 @@ export default function CreatePage() {
                     name: entry.name,
                     // 库里有性别才覆盖；没有就保留卡片当前的设置。
                     ...(entry.gender !== "" ? { gender: entry.gender } : {}),
-                    identity: entry.identity,
-                    wants: entry.wants,
-                    fears: entry.fears,
-                    knows: entry.knows,
-                    savesEffort: entry.savesEffort,
-                    body: entry.body,
+                    personality: entry.personality,
+                    looks: entry.looks,
+                    abilities: entry.abilities,
+                    likes: entry.likes,
+                    weaknesses: entry.weaknesses,
+                    secrets: entry.secrets,
                     // 记住来源；卡片自己的 id 不变，两张卡可以指向同一条。
                     libraryId: entry.id,
                   }
@@ -1524,12 +1517,12 @@ export default function CreatePage() {
       characters: source.characters.map((character) => ({
         ...character,
         name: character.name.trim(),
-        identity: cleanText(character.identity),
-        wants: cleanText(character.wants),
-        fears: cleanText(character.fears),
-        knows: cleanText(character.knows),
-        savesEffort: cleanText(character.savesEffort),
-        body: cleanText(character.body),
+        personality: cleanText(character.personality),
+        looks: cleanText(character.looks),
+        abilities: cleanText(character.abilities),
+        likes: cleanText(character.likes),
+        weaknesses: cleanText(character.weaknesses),
+        secrets: cleanText(character.secrets),
       })),
       relationships: {
         items: source.relationships.items.map((relationship) => ({
@@ -2091,141 +2084,32 @@ export default function CreatePage() {
                       </p>
                     ) : null}
 
-                    <Field
-                      id={fieldId(`characters.${character.id}.identity`)}
-                      label="谁、多大、干什么"
-                      value={character.identity}
-                      maxLength={WORLD_LIMITS.identity}
-                      advice={adviceButtonProps(
-                        {
-                          kind: "character",
-                          characterId: character.id,
-                          field: "identity",
-                        },
-                        "谁、多大、干什么",
-                      )}
-                      error={errors[`characters.${character.id}.identity`]}
-                      onChange={(value) => {
-                        updateCharacterText(
-                          character.id,
-                          "identity",
-                          value,
-                        );
-                        clearError(`characters.${character.id}.identity`);
-                      }}
-                    />
-
-                    <div className="space-y-4">
-                      <Field
-                        id={fieldId(`characters.${character.id}.wants`)}
-                        label="想要什么"
-                        value={character.wants}
-                        maxLength={WORLD_LIMITS.wants}
-                        advice={adviceButtonProps(
-                          {
-                            kind: "character",
-                            characterId: character.id,
-                            field: "wants",
-                          },
-                          "想要什么",
-                        )}
-                        error={errors[`characters.${character.id}.wants`]}
-                        onChange={(value) => {
-                          updateCharacterText(character.id, "wants", value);
-                          clearError(`characters.${character.id}.wants`);
-                        }}
-                      />
-                      <Field
-                        id={fieldId(`characters.${character.id}.fears`)}
-                        label="害怕什么"
-                        value={character.fears}
-                        maxLength={WORLD_LIMITS.fears}
-                        hint="怕什么可以跳过。"
-                        advice={adviceButtonProps(
-                          {
-                            kind: "character",
-                            characterId: character.id,
-                            field: "fears",
-                          },
-                          "害怕什么",
-                        )}
-                        error={errors[`characters.${character.id}.fears`]}
-                        onChange={(value) => {
-                          updateCharacterText(character.id, "fears", value);
-                          clearError(`characters.${character.id}.fears`);
-                        }}
-                      />
-                    </div>
-
-                    <div className="space-y-4">
-                      <Field
-                        id={fieldId(`characters.${character.id}.knows`)}
-                        label="知道什么"
-                        value={character.knows}
-                        maxLength={WORLD_LIMITS.knows}
-                        hint="他知道谁的名字、不知道哪件事、误以为什么。"
-                        advice={adviceButtonProps(
-                          {
-                            kind: "character",
-                            characterId: character.id,
-                            field: "knows",
-                          },
-                          "知道什么",
-                        )}
-                        error={errors[`characters.${character.id}.knows`]}
-                        onChange={(value) => {
-                          updateCharacterText(character.id, "knows", value);
-                          clearError(`characters.${character.id}.knows`);
-                        }}
-                      />
-                      <Field
-                        id={fieldId(`characters.${character.id}.savesEffort`)}
-                        label="怎么省力"
-                        value={character.savesEffort}
-                        maxLength={WORLD_LIMITS.savesEffort}
-                        hint="她怎么省掉犹豫，比如「用已经想好了省掉犹豫」。"
-                        advice={adviceButtonProps(
-                          {
-                            kind: "character",
-                            characterId: character.id,
-                            field: "savesEffort",
-                          },
-                          "怎么省力",
-                        )}
-                        error={errors[`characters.${character.id}.savesEffort`]}
-                        onChange={(value) => {
-                          updateCharacterText(
-                            character.id,
-                            "savesEffort",
-                            value,
-                          );
-                          clearError(
-                            `characters.${character.id}.savesEffort`,
-                          );
-                        }}
-                      />
-                    </div>
-
-                    <Field
-                      id={fieldId(`characters.${character.id}.body`)}
-                      label="外形或身体的一句话"
-                      value={character.body}
-                      maxLength={WORLD_LIMITS.body}
-                      hint="只说会反复用到的：身高、比例、穿什么、什么质感。"
-                      advice={adviceButtonProps(
-                        {
-                          kind: "character",
-                          characterId: character.id,
-                          field: "body",
-                        },
-                        "外形或身体的一句话",
-                      )}
-                      error={errors[`characters.${character.id}.body`]}
-                      onChange={(value) => {
-                        updateCharacterText(character.id, "body", value);
-                        clearError(`characters.${character.id}.body`);
-                      }}
-                    />
+                    {CHARACTER_FIELDS.map((item) => {
+                      const field = item.field;
+                      return (
+                        <Field
+                          key={field}
+                          id={fieldId(`characters.${character.id}.${field}`)}
+                          label={item.label}
+                          value={character[field]}
+                          maxLength={item.limit}
+                          hint={item.hint === "" ? undefined : item.hint}
+                          advice={adviceButtonProps(
+                            {
+                              kind: "character",
+                              characterId: character.id,
+                              field,
+                            },
+                            item.label,
+                          )}
+                          error={errors[`characters.${character.id}.${field}`]}
+                          onChange={(value) => {
+                            updateCharacterText(character.id, field, value);
+                            clearError(`characters.${character.id}.${field}`);
+                          }}
+                        />
+                      );
+                    })}
                   </div>
                 ) : null}
               </article>
@@ -2635,24 +2519,11 @@ export default function CreatePage() {
                   </span>
                 </p>
                 <dl className="mt-1.5 space-y-1">
-                  <SummaryRow label="谁、多大、干什么">
-                    {optionalTextDisplay(character.identity)}
-                  </SummaryRow>
-                  <SummaryRow label="想要什么">
-                    {optionalTextDisplay(character.wants)}
-                  </SummaryRow>
-                  <SummaryRow label="害怕什么">
-                    {optionalTextDisplay(character.fears)}
-                  </SummaryRow>
-                  <SummaryRow label="知道什么">
-                    {optionalTextDisplay(character.knows)}
-                  </SummaryRow>
-                  <SummaryRow label="怎么省力">
-                    {optionalTextDisplay(character.savesEffort)}
-                  </SummaryRow>
-                  <SummaryRow label="外形">
-                    {optionalTextDisplay(character.body)}
-                  </SummaryRow>
+                  {CHARACTER_FIELDS.map((item) => (
+                    <SummaryRow key={item.field} label={item.label}>
+                      {optionalTextDisplay(character[item.field])}
+                    </SummaryRow>
+                  ))}
                 </dl>
               </div>
             ))}

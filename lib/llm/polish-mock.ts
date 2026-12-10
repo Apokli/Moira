@@ -5,12 +5,12 @@ import {
 import type { PolishCharacter } from "@/lib/llm/polish-prompt";
 
 const MOCK_SUFFIX: Record<CharacterField, string> = {
-  identity: "白天在旧城替人跑腿，晚上守着一间没人来的铺子，话少，先看人的手。",
-  wants: "想拿回一件早就该属于自己的东西，而且不想再等。",
-  fears: "最怕别人当众提起那件旧事，一被说破就会先退半步。",
-  knows: "知道一桩别人以为没人看见的旧账，一直没拿出来用。",
-  savesEffort: "遇到麻烦先找最省力的那条路，习惯用旧关系换一次方便。",
-  body: "身量匀称，穿得朴素，手上带着常年做事留下的痕迹。",
+  personality: "白天在旧城替人跑腿，晚上守着一间没人来的铺子，话少，先看人的手。",
+  looks: "身量匀称，穿得朴素，手上带着常年做事留下的痕迹。",
+  abilities: "遇到麻烦先找最省力的那条路，习惯用旧关系换一次方便。",
+  likes: "想拿回一件早就该属于自己的东西，而且不想再等。",
+  weaknesses: "最怕别人当众提起那件旧事，一被说破就会先退半步。",
+  secrets: "知道一桩别人以为没人看见的旧账，一直没拿出来用。",
 };
 
 /**

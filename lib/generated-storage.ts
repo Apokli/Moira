@@ -19,6 +19,14 @@ function getStorage(): Storage | null {
   }
 }
 
+function removeKey(): void {
+  try {
+    getStorage()?.removeItem(GENERATED_KEY);
+  } catch {
+    // 存储不可用时没有可清的内容。
+  }
+}
+
 /** 读取时用 parseStory 校验；缺失、损坏或结构不对都不抛异常。 */
 export function loadGenerated(): GeneratedLoadResult {
   try {
@@ -33,6 +41,7 @@ export function loadGenerated(): GeneratedLoadResult {
     const raw: unknown = JSON.parse(rawText);
     return { status: "ready", story: parseStory(raw) };
   } catch {
+    removeKey();
     return { status: "invalid" };
   }
 }

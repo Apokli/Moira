@@ -47,6 +47,14 @@ function readStep(raw: unknown): StepNumber | null {
   return 1;
 }
 
+function removeKey(key: string): void {
+  try {
+    getStorage()?.removeItem(key);
+  } catch {
+    // 存储不可用时没有可清的内容。
+  }
+}
+
 /** 读草稿；JSON 损坏、结构不合法或步骤号缺失都当作没有草稿。 */
 export function loadDraft(): LoadedDraft | null {
   try {
@@ -62,12 +70,15 @@ export function loadDraft(): LoadedDraft | null {
     const raw: unknown = JSON.parse(rawText);
     const step = readStep(raw);
     if (step === null) {
+      // 旧格式或坏数据：直接删键，不迁移。
+      removeKey(DRAFT_KEY);
       return null;
     }
 
     const bible = parseWorldBible(raw, { allowIncomplete: true });
     return { bible, step };
   } catch {
+    removeKey(DRAFT_KEY);
     return null;
   }
 }
@@ -101,6 +112,7 @@ export function loadWorld(): WorldBible | null {
     const raw: unknown = JSON.parse(rawText);
     return parseWorldBible(raw);
   } catch {
+    removeKey(WORLD_KEY);
     return null;
   }
 }

@@ -14,12 +14,12 @@ export type AdviceTarget =
       kind: "character";
       characterId: string;
       field:
-        | "identity"
-        | "wants"
-        | "fears"
-        | "knows"
-        | "savesEffort"
-        | "body";
+        | "personality"
+        | "looks"
+        | "abilities"
+        | "likes"
+        | "weaknesses"
+        | "secrets";
     }
   | {
       kind: "relationship";
@@ -28,12 +28,12 @@ export type AdviceTarget =
     };
 
 export type CharacterAdviceField =
-  | "identity"
-  | "wants"
-  | "fears"
-  | "knows"
-  | "savesEffort"
-  | "body";
+  | "personality"
+  | "looks"
+  | "abilities"
+  | "likes"
+  | "weaknesses"
+  | "secrets";
 
 export type RelationshipAdviceField = "tension" | "debt";
 
@@ -60,12 +60,12 @@ const CHARACTER_FIELDS: ReadonlyArray<{
   label: string;
   limit: number;
 }> = [
-  { field: "identity", label: "谁、多大、干什么", limit: WORLD_LIMITS.identity },
-  { field: "wants", label: "想要什么", limit: WORLD_LIMITS.wants },
-  { field: "fears", label: "害怕什么", limit: WORLD_LIMITS.fears },
-  { field: "knows", label: "知道什么", limit: WORLD_LIMITS.knows },
-  { field: "savesEffort", label: "怎么省力", limit: WORLD_LIMITS.savesEffort },
-  { field: "body", label: "外形或身体的一句话", limit: WORLD_LIMITS.body },
+  { field: "personality", label: "性格", limit: WORLD_LIMITS.personality },
+  { field: "looks", label: "外貌", limit: WORLD_LIMITS.looks },
+  { field: "abilities", label: "能力", limit: WORLD_LIMITS.abilities },
+  { field: "likes", label: "喜好", limit: WORLD_LIMITS.likes },
+  { field: "weaknesses", label: "弱点", limit: WORLD_LIMITS.weaknesses },
+  { field: "secrets", label: "秘密", limit: WORLD_LIMITS.secrets },
 ];
 
 const CHARACTER_FIELD_LABELS: Record<CharacterAdviceField, string> =

@@ -8,7 +8,7 @@ import { WORLD_LIMITS, type Gender } from "@/lib/world";
 /**
  * 人物库只活在本机浏览器里：读、写、导入都走 localStorage，不发任何请求。
  * 读入一律按 CHARACTER_FIELD_LIMITS 裁剪，避免手改 localStorage 把超长字段带进 bible。
- * 图片是可选的；没有 image 的旧条目照旧能读。
+ * 只认新八栏：缺栏位或带旧字段名的条目一律丢弃；图片可选。
  */
 export const CHARACTER_LIBRARY_KEY = "moira.characters.v1";
 
@@ -16,12 +16,6 @@ export interface LibraryCharacter extends Record<CharacterField, string> {
   id: string;
   name: string;
   gender: Gender;
-  identity: string;
-  wants: string;
-  fears: string;
-  knows: string;
-  savesEffort: string;
-  body: string;
   /** 人物图片：data:image/... base64 或 http(s) 地址；没有就是空。 */
   image?: string;
   /** ISO 字符串。 */
@@ -32,12 +26,6 @@ export interface CharacterLibraryInput extends Record<CharacterField, string> {
   id?: string;
   name: string;
   gender: Gender;
-  identity: string;
-  wants: string;
-  fears: string;
-  knows: string;
-  savesEffort: string;
-  body: string;
   /** undefined 表示更新时保留原图；null 或空串表示移除图片。 */
   image?: string | null;
 }
@@ -96,15 +84,12 @@ function getStorage(): Storage {
   }
 }
 
-/** 读一个文本字段：缺失当空串，类型不对当非法，长度一律裁到上限。 */
+/** 读一个文本字段：缺失或类型不对都当非法，长度一律裁到上限。 */
 function readText(
   record: Record<string, unknown>,
   field: CharacterField,
 ): string | null {
   const value = record[field];
-  if (value === undefined || value === null) {
-    return "";
-  }
   if (typeof value !== "string") {
     return null;
   }
@@ -206,10 +191,19 @@ function readAll(): LibraryCharacter[] {
     return [];
   }
 
-  return list.flatMap((item) => {
+  const characters: LibraryCharacter[] = [];
+  for (const item of list) {
     const character = normalize(item);
-    return character ? [character] : [];
-  });
+    if (character) {
+      characters.push(character);
+    }
+  }
+
+  // 旧格式（缺新栏位）一条都读不出来：按交接单直接删键，不写迁移。
+  if (characters.length === 0 && list.length > 0) {
+    removeStored();
+  }
+  return characters;
 }
 
 function writeAll(characters: LibraryCharacter[]): void {
@@ -342,6 +336,11 @@ export function importLibrary(text: string): ImportResult {
     usedIds.add(character.id);
     characters.push(character);
     added += 1;
+  }
+
+  // 旧八栏之前的备份不再兼容：一条都没读出来就直接报格式不支持。
+  if (added === 0 && skipped > 0) {
+    throw new CharacterLibraryError("这份备份的格式已经不支持了。");
   }
 
   writeAll(characters);

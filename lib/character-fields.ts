@@ -2,16 +2,16 @@ import { WORLD_LIMITS } from "@/lib/world";
 
 /**
  * 人物卡的六栏（名字、性别之外）。字段名、中文标签、上限、编辑提示与
- * AI 补全提示都只在这里写一次；人物库、/api/polish 和提示词都从这里读。
- * 栏目改名时只改这一处（上限仍以 lib/world.ts 的 WORLD_LIMITS 为准）。
+ * AI 补全提示都只在这里写一次；人物库、创建向导、/api/polish 和提示词
+ * 都从这里读。栏目改名时只改这一处（上限仍以 lib/world.ts 为准）。
  */
 export type CharacterField =
-  | "identity"
-  | "wants"
-  | "fears"
-  | "knows"
-  | "savesEffort"
-  | "body";
+  | "personality"
+  | "looks"
+  | "abilities"
+  | "likes"
+  | "weaknesses"
+  | "secrets";
 
 export interface CharacterFieldSpec {
   field: CharacterField;
@@ -23,56 +23,57 @@ export interface CharacterFieldSpec {
   prompt: string;
 }
 
-/** 编辑面板的展示顺序：身份 → 想要 → 害怕 → 知道 → 省力 → 外形。 */
+/** 展示顺序：性格 → 外貌 → 能力 → 喜好 → 弱点 → 秘密。 */
 export const CHARACTER_FIELDS: readonly CharacterFieldSpec[] = [
   {
-    field: "identity",
-    label: "身份",
-    limit: WORLD_LIMITS.identity,
-    placeholder: "谁、多大、干什么",
+    field: "personality",
+    label: "性格",
+    limit: WORLD_LIMITS.personality,
+    placeholder: "这个人是谁、什么脾气、说话做事什么习惯",
     hint: "例：北航自动化大一新生，话少，怕生，一紧张就盯着人家的手看。",
-    prompt: "职业/身份的具体化——做什么工作、什么年纪、处在什么处境。",
+    prompt:
+      "这个人是谁、什么脾气、说话做事什么习惯；把身份、年纪和处境也揉进来。",
   },
   {
-    field: "wants",
-    label: "想要",
-    limit: WORLD_LIMITS.wants,
-    placeholder: "想要什么",
-    hint: "",
-    prompt: "想要的具体对象和具体动作，不是抽象的「想要爱」。",
-  },
-  {
-    field: "fears",
-    label: "害怕",
-    limit: WORLD_LIMITS.fears,
-    placeholder: "害怕什么",
-    hint: "",
-    prompt: "具体会失去什么、发生什么，不是抽象的「害怕失去」。",
-  },
-  {
-    field: "knows",
-    label: "知道",
-    limit: WORLD_LIMITS.knows,
-    placeholder: "知道什么",
-    hint: "",
-    prompt: "这个人知道的具体信息（能用作筹码或秘密的事实）。",
-  },
-  {
-    field: "savesEffort",
-    label: "省力",
-    limit: WORLD_LIMITS.savesEffort,
-    placeholder: "怎么省力",
-    hint: "",
-    prompt: "这个人惯用的省力办法，落到具体做法和习惯动作。",
-  },
-  {
-    field: "body",
-    label: "外形",
-    limit: WORLD_LIMITS.body,
+    field: "looks",
+    label: "外貌",
+    limit: WORLD_LIMITS.looks,
     placeholder: "身高体态、骨架、肤色、发型、穿衣、一眼能记住的特征",
     hint: "只说会反复用到的，不写心理和剧情。",
     prompt:
-      "身材、骨架、肌肉或瘦削、肤色、发型、脸、穿着习惯、一眼能看见的特征；不写心理和剧情。",
+      "身高体态、骨架、肤色、发型、脸、穿衣习惯、一眼能看见的特征；不写心理和剧情。",
+  },
+  {
+    field: "abilities",
+    label: "能力",
+    limit: WORLD_LIMITS.abilities,
+    placeholder: "会什么、擅长什么、惯用什么办法办事",
+    hint: "",
+    prompt: "会什么、擅长什么、惯用什么办法办事，落到具体做法和动作。",
+  },
+  {
+    field: "likes",
+    label: "喜好",
+    limit: WORLD_LIMITS.likes,
+    placeholder: "喜欢什么、想得到什么",
+    hint: "",
+    prompt: "喜欢什么、想得到什么；写具体的对象和动作，不写抽象的「想要爱」。",
+  },
+  {
+    field: "weaknesses",
+    label: "弱点",
+    limit: WORLD_LIMITS.weaknesses,
+    placeholder: "怕什么、哪里容易被击中",
+    hint: "",
+    prompt: "怕什么、哪里容易被击中；写具体会失去或发生的事。",
+  },
+  {
+    field: "secrets",
+    label: "秘密",
+    limit: WORLD_LIMITS.secrets,
+    placeholder: "别人不知道、能拿来交换或威胁的事",
+    hint: "只有他自己知道、能当筹码或把柄的事。",
+    prompt: "别人不知道、能被用来交换或威胁的事；要具体到能当筹码。",
   },
 ] as const;
 
