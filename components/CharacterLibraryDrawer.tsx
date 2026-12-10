@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
 import { useCharacterLibrary } from "@/components/CharacterLibraryContext";
+import CharacterThumbnail from "@/components/CharacterThumbnail";
 import {
   exportLibrary,
   importLibrary,
@@ -164,13 +166,22 @@ export default function CharacterLibraryDrawer() {
           isOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
-        <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
-          <h2
-            id="character-library-title"
-            className="font-serif text-base text-ink"
-          >
-            人物库（{characters.length}）
-          </h2>
+        <div className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
+          <div className="min-w-0">
+            <h2
+              id="character-library-title"
+              className="font-serif text-base text-ink"
+            >
+              人物库（{characters.length}）
+            </h2>
+            <Link
+              href="/characters"
+              onClick={closeDrawer}
+              className="mt-1 inline-block text-xs text-muted underline decoration-line underline-offset-4 transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+            >
+              打开完整人物库 →
+            </Link>
+          </div>
           <button
             ref={closeRef}
             type="button"
@@ -207,6 +218,11 @@ export default function CharacterLibraryDrawer() {
             <ul className="mt-3 divide-y divide-line rounded-md border border-line">
               {characters.map((entry) => (
                 <li key={entry.id} className="flex items-center gap-2 px-3 py-2">
+                  <CharacterThumbnail
+                    image={entry.image}
+                    name={entry.name}
+                    className="h-12 w-12 rounded-lg"
+                  />
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm text-ink">{entry.name}</p>
                     <p className="truncate text-xs text-muted">

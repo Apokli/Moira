@@ -19,12 +19,13 @@ function isActive(pathname: string | null, href: string): boolean {
 
 /**
  * 全局侧栏：桌面端是 64px 竖条，移动端变成左上角的一排小按钮。
- * 导航之外还有一个人物库入口，点开左侧抽屉。
+ * 导航之外还有一个人物库入口，点开 /characters 独立页面。
  */
 export default function SideRail() {
   const pathname = usePathname();
-  const { characters, openDrawer } = useCharacterLibrary();
+  const { characters } = useCharacterLibrary();
   const libraryCount = characters.length;
+  const libraryActive = isActive(pathname, "/characters");
   const libraryLabel =
     libraryCount > 0 ? `人物库，已存 ${libraryCount} 个人物` : "人物库";
   const badge = libraryCount > 99 ? "99+" : String(libraryCount);
@@ -55,12 +56,16 @@ export default function SideRail() {
               </Link>
             );
           })}
-          <button
-            type="button"
+          <Link
+            href="/characters"
             title="人物库"
             aria-label={libraryLabel}
-            onClick={openDrawer}
-            className="relative flex min-h-[48px] items-center justify-center rounded-md border-l-2 border-transparent font-serif text-[0.95rem] text-muted transition-colors hover:bg-surface hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+            aria-current={libraryActive ? "page" : undefined}
+            className={`relative flex min-h-[48px] items-center justify-center rounded-md border-l-2 font-serif text-[0.95rem] transition-colors focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none ${
+              libraryActive
+                ? "border-accent bg-surface text-accent"
+                : "border-transparent text-muted hover:bg-surface hover:text-ink"
+            }`}
           >
             <span aria-hidden="true">人</span>
             {libraryCount > 0 ? (
@@ -71,7 +76,7 @@ export default function SideRail() {
                 {badge}
               </span>
             ) : null}
-          </button>
+          </Link>
         </nav>
       </aside>
 
@@ -98,12 +103,16 @@ export default function SideRail() {
             </Link>
           );
         })}
-        <button
-          type="button"
+        <Link
+          href="/characters"
           title="人物库"
           aria-label={libraryLabel}
-          onClick={openDrawer}
-          className="relative flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-line bg-canvas px-3 font-serif text-[0.95rem] text-muted transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+          aria-current={libraryActive ? "page" : undefined}
+          className={`relative flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border bg-canvas px-3 font-serif text-[0.95rem] transition-colors focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none ${
+            libraryActive
+              ? "border-accent text-accent"
+              : "border-line text-muted hover:text-ink"
+          }`}
         >
           <span aria-hidden="true">人</span>
           {libraryCount > 0 ? (
@@ -114,7 +123,7 @@ export default function SideRail() {
               {badge}
             </span>
           ) : null}
-        </button>
+        </Link>
       </nav>
     </>
   );

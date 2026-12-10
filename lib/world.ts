@@ -75,7 +75,7 @@ export const WORLD_LIMITS = {
   fears: 120,
   knows: 120,
   savesEffort: 120,
-  body: 120,
+  body: 200,
   relationships: 4,
   tension: 120,
   debt: 120,

@@ -5,8 +5,12 @@ import { useEffect, useRef, type ChangeEvent } from "react";
 export interface AdviceDialogProps {
   /** 字段名，用在标题里。 */
   title: string;
+  /** 整句标题；传了就完全替换默认的「给「…」写一段」。 */
+  heading?: string;
   /** 这一格是否已经有内容。 */
   hasExisting: boolean;
+  /** 生成中的按钮文案；默认「正在写……」。 */
+  pendingLabel?: string;
   direction: string;
   pending: boolean;
   error: string | null;
@@ -21,10 +25,12 @@ const DIRECTION_LIMIT = 200;
 /** 点 AI 键后先问方向；生成成功才写字段，失败留在对话框里重试。 */
 export default function AdviceDialog({
   title,
+  heading,
   hasExisting,
   direction,
   pending,
   error,
+  pendingLabel = "正在写……",
   onDirectionChange,
   onGenerate,
   onCancel,
@@ -73,7 +79,7 @@ export default function AdviceDialog({
           id="advice-dialog-title"
           className="font-serif text-[1.05rem] leading-snug font-semibold text-ink"
         >
-          给「{title}」写一段
+          {heading ?? `给「${title}」写一段`}
         </h2>
 
         <label htmlFor="advice-direction" className="sr-only">
@@ -122,7 +128,7 @@ export default function AdviceDialog({
             disabled={pending}
             className="flex min-h-[44px] items-center justify-center rounded-md border border-accent/70 bg-accent/10 px-5 text-sm text-accent transition-colors hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {pending ? "正在写……" : "生成"}
+            {pending ? pendingLabel : "生成"}
           </button>
         </div>
       </div>

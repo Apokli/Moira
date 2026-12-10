@@ -1,4 +1,5 @@
 import type { AdviceTarget } from "@/lib/advice";
+import type { CharacterField } from "@/lib/character-fields";
 import { buildAdviceMessages } from "@/lib/llm/advice-prompt";
 import { LlmError } from "@/lib/llm/errors";
 import {
@@ -7,6 +8,10 @@ import {
   type ChatMessage,
   type TurnPromptInput,
 } from "@/lib/llm/prompt";
+import {
+  buildPolishMessages,
+  type PolishCharacter,
+} from "@/lib/llm/polish-prompt";
 import type { WorldBible } from "@/lib/world";
 
 const DEFAULT_BASE_URL = "https://api.deepseek.com/v1";
@@ -184,5 +189,19 @@ export async function fetchCompatAdvice(
     buildAdviceMessages(bible, focus, direction),
     extraUserMessages,
     1500,
+  );
+}
+
+/** AI 补全人物设定：一次最多六栏，token 上限放宽一点。 */
+export async function fetchCompatPolish(
+  character: PolishCharacter,
+  fields: readonly CharacterField[],
+  direction: string | undefined,
+  extraUserMessages: readonly string[] = [],
+): Promise<unknown> {
+  return requestJson(
+    buildPolishMessages(character, fields, direction),
+    extraUserMessages,
+    2400,
   );
 }

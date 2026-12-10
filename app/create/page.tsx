@@ -729,7 +729,11 @@ interface AdviceDialogState {
 
 export default function CreatePage() {
   const router = useRouter();
-  const { refresh: refreshLibrary, registerApply } = useCharacterLibrary();
+  const {
+    refresh: refreshLibrary,
+    registerApply,
+    openDrawer: openLibraryDrawer,
+  } = useCharacterLibrary();
   const [bible, setBible] = useState<WorldBible | null>(null);
   const [step, setStepState] = useState<StepNumber>(1);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -1943,6 +1947,22 @@ export default function CreatePage() {
           title="人物"
           hint="第一个是主角，也就是用户操控的那个人。名字必填；其他字段可以空着，留空由模型决定。"
         />
+
+        <div className="flex flex-wrap items-center gap-3 rounded-md border border-line bg-surface/40 px-4 py-3">
+          <button
+            type="button"
+            onClick={openLibraryDrawer}
+            className="flex min-h-[44px] items-center justify-center rounded-md border border-line px-4 text-sm text-muted transition-colors hover:border-accent/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+          >
+            从人物库添加
+          </button>
+          <Link
+            href="/characters"
+            className="text-sm text-muted underline decoration-line underline-offset-4 transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none"
+          >
+            打开完整人物库 →
+          </Link>
+        </div>
 
         <div className="space-y-4">
           {characters.map((character, index) => {
