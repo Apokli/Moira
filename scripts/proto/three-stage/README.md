@@ -52,6 +52,7 @@ fake 上游联调时，先在外部进程环境里设置 `MOIRA_LLM=compat`、`M
 - 每拍必须有 `task.outcome`（`give` / `refuse` / `shift`）与写清具体内容的 `task.result`。同一诉求的第三拍必须是 `give` 或 `refuse`；已经给过结果的 `repeatKey` 不许再捡回来，必须换新诉求或 `shift`。
 - 角色输入带 `task.outcome` / `task.result`，输出必须兑现：`give` → `gives` 非空，`refuse` → `refuses` 非空，`shift` → `action` 里能看出换了新事；没兑现会重试一次。
 - 执笔先写玩家的动作已经发生，再写别人怎么反应；正文要让读者能指出这一拍具体给了什么、拒了什么、或换到了什么新事。
+- 人物不许提出换地点或带主角去别处，目的地只能由玩家提出；玩家没移动时 `place` 不许变。主角只做玩家写过的动作，执笔不许给他补「跟上」「转身」「换手」这类收尾动作。
 
 ## 失败兜底
 
