@@ -39,23 +39,48 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-/** 超长按最后一个标点截断；后半段一个标点都没有时才硬切。 */
+/**
+ * 超长截断：优先收在句末标点；退而求其次收在分句标点并把标点换成句号；
+ * 都没有才硬切并补句号。结果不超过 limit，且不会留下半句或逗号结尾。
+ */
 function truncateAtPunctuation(text: string, limit: number): string {
   if (text.length <= limit) {
     return text;
   }
   const slice = text.slice(0, limit);
-  let cut = -1;
+
+  // 1) 最后一个句末标点；位置太靠前就当没找到。
+  let sentenceEnd = -1;
   for (let index = slice.length - 1; index >= 0; index -= 1) {
-    if (/[。！？；，、,.!?;]/.test(slice[index])) {
-      cut = index;
+    if ("。！？…".includes(slice[index])) {
+      sentenceEnd = index;
       break;
     }
   }
-  if (cut >= Math.floor(limit * 0.5)) {
-    return slice.slice(0, cut + 1).trim();
+  if (sentenceEnd >= Math.floor(limit * 0.4)) {
+    // 句末标点后面紧跟的收引号一起留下。
+    let end = sentenceEnd;
+    while (end + 1 < slice.length && "」』”".includes(slice[end + 1])) {
+      end += 1;
+    }
+    return slice.slice(0, end + 1).trim();
   }
-  return slice.trim();
+
+  // 2) 退到最后一个分句标点，并把那个标点换成句号。
+  let clauseEnd = -1;
+  for (let index = slice.length - 1; index >= 0; index -= 1) {
+    if ("；，、".includes(slice[index])) {
+      clauseEnd = index;
+      break;
+    }
+  }
+  if (clauseEnd > 0) {
+    return `${slice.slice(0, clauseEnd).trimEnd()}。`;
+  }
+
+  // 3) 硬切，留一个字的位置补句号。
+  const base = slice.trimEnd().slice(0, Math.max(0, limit - 1));
+  return base === "" ? "。" : `${base}。`;
 }
 
 function parsePolishFields(
