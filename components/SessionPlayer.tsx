@@ -76,8 +76,8 @@ export default function SessionPlayer({
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
   const shouldScroll = useRef(false);
 
-  const finished =
-    session.ended || session.scenes.length - 1 >= SESSION_LIMITS.turns;
+  // v2 没有总回合硬停：只有被明确标记结束的会话才收起输入。
+  const finished = session.ended;
   const title =
     session.bible.world.name.trim() !== ""
       ? session.bible.world.name.trim()

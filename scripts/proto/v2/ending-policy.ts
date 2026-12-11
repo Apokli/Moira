@@ -116,34 +116,43 @@ function syntheticLedger(): LedgerV2 {
   return ledger;
 }
 
+/** 旧 v2 存档：开场 + 60 回合，正好撞上旧实现的总回合硬停。 */
+const SAVED_TURNS = 60;
+
+function sceneSnapshot(index: number): LedgerV2 {
+  const snapshot = cloneLedgerV2(syntheticLedger());
+  // 每场快照留一个可辨认的值，用来证明续写没有改掉旧快照。
+  snapshot.place = `第 ${index} 场结束时的位置`;
+  snapshot.recap = [`第 ${index} 场留下的原话。`];
+  return snapshot;
+}
+
 function syntheticEndedSession(): GameSession {
-  const ledger = syntheticLedger();
-  const texts = [
-    ["她先到了，把包放在门边。", "走廊里只亮着一盏灯。"],
-    ["林岸把钥匙拿出来，没有递过去。", "周雾看着他的手。"],
-    ["「你终于来了。」她说。", "她伸手去提包带子。"],
-    ["林岸把钥匙往前递了一点。", "她悬着的手仍未落下。", "这一拍停在她提包带子的动作上。"],
-  ];
-  const scenes = texts.map((paragraphs, index) => ({
+  const lastSnapshot = sceneSnapshot(SAVED_TURNS);
+  const scenes = Array.from({ length: SAVED_TURNS + 1 }, (_, index) => ({
     id: index === 0 ? "opening" : `turn-${index}`,
-    paragraphs,
+    paragraphs:
+      index === 0
+        ? ["她先到了，把包放在门边。", "走廊里只亮着一盏灯。"]
+        : [
+            `第 ${index} 场的正文甲。`,
+            `第 ${index} 场的正文乙。`,
+            ...(index === SAVED_TURNS
+              ? ["这一拍停在她提包带子的动作上。"]
+              : []),
+          ],
     ...(index === 0
       ? {}
       : {
-          action:
-            index === 1
-              ? "我把钥匙拿出来。"
-              : index === 2
-                ? "「你终于来了。」"
-                : "我没接话，手还伸着。",
-          ledger: cloneLedgerV2(ledger),
+          action: `第 ${index} 场玩家动作。`,
+          ledger: sceneSnapshot(index),
         }),
   }));
   const session: GameSession = {
     version: 2,
     bible,
-    ledger,
-    initialLedger: cloneLedgerV2(ledger),
+    ledger: cloneLedgerV2(lastSnapshot),
+    initialLedger: cloneLedgerV2(lastSnapshot),
     scenes,
     ended: true,
     endingReason: "她悬着的手仍未落下，钥匙还在林岸指间，这一拍停在她提包带子的动作上。",
@@ -191,7 +200,7 @@ async function main(): Promise<void> {
     fail("回合 response 丢失了 ending 字段（应为 null）");
   }
 
-  // 3) 旧 ended 存档：只忽略结束标记，其余原样原地继续。
+  // 3) 旧的 ended 长存档（开场 + 60 回合）：既不能因结束标记收起，也不能被旧总回合上限判坏。
   const ended = syntheticEndedSession();
   if (ended.ended) {
     fail("旧 ended:true 存档载入后仍然结束");
@@ -199,14 +208,17 @@ async function main(): Promise<void> {
   if (ended.endingReason !== undefined) {
     fail("旧 endingReason 没有在载入时忽略");
   }
-  if (ended.scenes.length !== 4) {
-    fail(`场景数丢失：${ended.scenes.length}`);
+  if (ended.scenes.length !== SAVED_TURNS + 1) {
+    fail(`长存档场景数丢失：${ended.scenes.length}`);
   }
-  if (ended.scenes[3]?.action !== "我没接话，手还伸着。") {
+  if (ended.scenes[SAVED_TURNS]?.action !== "第 60 场玩家动作。") {
     fail("最后一场玩家动作丢失");
   }
   if (ended.scenes[0]?.paragraphs[0] !== "她先到了，把包放在门边。") {
     fail("开场原文丢失");
+  }
+  if (ended.scenes[1]?.ledger?.place !== "第 1 场结束时的位置") {
+    fail("旧场景快照丢失");
   }
   if (ended.ledger.stage.length !== 2) {
     fail("最后账本的 stage 丢失");
@@ -223,43 +235,79 @@ async function main(): Promise<void> {
   if (ended.version !== 2) {
     fail("会话版本被改动");
   }
+  const originalScenes = JSON.stringify(ended.scenes);
 
-  // 4) 载入后正常再过一回合，再按载入路径读回：仍不结束、旧场景仍在。
-  const next = await generateTurnV2({
+  function continueSession(
+    from: GameSession,
+    turn: Awaited<ReturnType<typeof generateTurnV2>>,
+    action: string,
+  ): GameSession {
+    return parseSession({
+      ...from,
+      ledger: turn.ledger,
+      scenes: [
+        ...from.scenes,
+        {
+          id: `turn-${from.scenes.length}`,
+          paragraphs: turn.paragraphs,
+          ledger: cloneLedgerV2(turn.ledger),
+          action,
+        },
+      ],
+      ended: turn.ending !== null,
+      ...(turn.ending === null ? {} : { endingReason: turn.ending }),
+      updatedAt: now,
+    });
+  }
+
+  // 4) 续到第 61 回合（62 场）；旧 61 场的内容和逐场快照必须逐字保留。
+  const turn61 = await generateTurnV2({
     bible: ended.bible,
     ledger: ended.ledger,
-    recent: [ended.scenes[2].paragraphs, ended.scenes[3].paragraphs],
-    input: "我先不递了，把钥匙收回口袋。",
-  });
-  const nextSession: GameSession = {
-    ...ended,
-    ledger: next.ledger,
-    scenes: [
-      ...ended.scenes,
-      {
-        id: `turn-${ended.scenes.length}`,
-        paragraphs: next.paragraphs,
-        ledger: cloneLedgerV2(next.ledger),
-        action: "我先不递了，把钥匙收回口袋。",
-      },
+    recent: [
+      ended.scenes[SAVED_TURNS - 1].paragraphs,
+      ended.scenes[SAVED_TURNS].paragraphs,
     ],
-    ended: next.ending !== null,
-    ...(next.ending === null ? {} : { endingReason: next.ending }),
-    updatedAt: now,
-  };
-  const reloaded = parseSession(nextSession);
-  if (reloaded.ended || reloaded.endingReason !== undefined) {
-    fail("继续一回合后重新载入又结束了");
+    input: "第 61 回合，我先把钥匙收回口袋。",
+  });
+  const after61 = continueSession(
+    ended,
+    turn61,
+    "第 61 回合，我先把钥匙收回口袋。",
+  );
+  if (after61.ended || after61.endingReason !== undefined) {
+    fail("续到第 61 回合后又被标记结束");
   }
-  if (reloaded.scenes.length !== 5) {
-    fail(`继续后场景数不对：${reloaded.scenes.length}`);
+  if (after61.scenes.length !== SAVED_TURNS + 2) {
+    fail(`续到第 61 回合后场景数不对：${after61.scenes.length}`);
   }
-  if (reloaded.scenes[3]?.paragraphs[2] !== "这一拍停在她提包带子的动作上。") {
-    fail("继续后旧场景原文丢失");
+  if (JSON.stringify(after61.scenes.slice(0, SAVED_TURNS + 1)) !== originalScenes) {
+    fail("续到第 61 回合后旧场景或快照被改动");
+  }
+
+  // 5) 再续到第 62 回合（63 场）并按载入路径读回。
+  const turn62 = await generateTurnV2({
+    bible: after61.bible,
+    ledger: after61.ledger,
+    recent: [
+      after61.scenes[after61.scenes.length - 2].paragraphs,
+      after61.scenes[after61.scenes.length - 1].paragraphs,
+    ],
+    input: "第 62 回合，我还是没接。",
+  });
+  const after62 = continueSession(after61, turn62, "第 62 回合，我还是没接。");
+  if (after62.ended || after62.endingReason !== undefined) {
+    fail("续到第 62 回合后又被标记结束");
+  }
+  if (after62.scenes.length !== SAVED_TURNS + 3) {
+    fail(`续到第 62 回合后场景数不对：${after62.scenes.length}`);
+  }
+  if (JSON.stringify(after62.scenes.slice(0, SAVED_TURNS + 1)) !== originalScenes) {
+    fail("续到第 62 回合后旧场景或快照被改动");
   }
 
   console.log(
-    "PASS: 模型 ending 被结构压掉；ended 旧存档原地继续，场景/账本/交接/人物/世界保留。",
+    "PASS: 模型 ending 被结构压掉；ended 61 场旧存档原地续到 63 场，场景/快照/账本/交接/人物/世界保留。",
   );
 }
 

@@ -1075,12 +1075,7 @@ export function parseSession(raw: unknown): GameSession {
   if (rawScenes.length === 0) {
     fail("scenes", "至少要有一场开场。");
   }
-  if (rawScenes.length - 1 > SESSION_LIMITS.turns) {
-    fail(
-      "scenes",
-      `最多 ${SESSION_LIMITS.turns + 1} 场（开场 + ${SESSION_LIMITS.turns} 回合），实际是 ${rawScenes.length}。`,
-    );
-  }
+  // v2 没有总回合/总场数上限；长存档照常逐场校验，不能被旧上限判坏后删掉。
   const knownIds = new Set(bible.characters.map((character) => character.id));
   const scenes = rawScenes.map((item, index) => {
     const path = `scenes[${index}]`;
