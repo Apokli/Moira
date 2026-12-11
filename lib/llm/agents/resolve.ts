@@ -5,6 +5,7 @@ import type {
   DirectorOutput,
   MindBeat,
   PendingHandoff,
+  PlayerChange,
   PlayerFacts,
   SettledHandoff,
 } from "@/lib/llm/agents/types";
@@ -13,6 +14,7 @@ import {
   dependsOnHeld,
   emptyPlayerFacts,
   normalizeForMatch,
+  objectCustody,
   objectKey,
   relocation,
   sameObject,
@@ -21,6 +23,7 @@ import {
   trimFact,
   visibleDid,
   type DroppedBeatAction,
+  type ObjectCustody,
   type ResolvedBeat,
 } from "@/lib/llm/agents/stageState";
 
@@ -111,9 +114,31 @@ function carriedItems(stage: string[]): string[] {
   return items;
 }
 
+/** stage 事实 + 这一句显式变化，合起来看这件东西现在归谁。 */
+function custodyFor(
+  stage: string[],
+  player: PlayerFacts,
+  object: string,
+): ObjectCustody {
+  const changes = player.changes.filter((change) =>
+    sameObject(change.fact, object),
+  );
+  const carries = changes.filter((change) => change.kind === "carry");
+  if (carries.length > 0) {
+    return new Set(carries.map((change) => objectKey(change.fact))).size > 1
+      ? "ambiguous"
+      : "player";
+  }
+  if (changes.some((change) => change.kind === "prop")) {
+    return "elsewhere";
+  }
+  return objectCustody(stage, object);
+}
+
 /**
- * 上一拍留下的、还没被接过的交接。换场、接收人不在场、东西已不在玩家手里，
+ * 上一拍留下的、还没被接过的交接。换场、接收人不在场、东西已知在别处，
  * 或玩家这一句又对同一件东西做了新的动作/递出/收回时，就不再带进来。
+ * stage 里没有这件东西的事实时，已记录的递出本身就是它还在玩家这边的证据。
  */
 function survivingPendingOffers(
   ledger: LedgerV2,
@@ -124,14 +149,16 @@ function survivingPendingOffers(
   if (moved) {
     return [];
   }
-  const carried = carriedItems(ledger.stage);
   const handoffs = player.handoffs ?? [];
   const withdrawals = player.withdrawals ?? [];
   const changes = player.changes.map((change) => change.fact);
   return (ledger.pendingHandoffs ?? [])
     .filter((entry) => entry.ambiguous !== true)
     .filter((entry) => present.includes(entry.recipient))
-    .filter((entry) => carried.some((item) => sameObject(item, entry.object)))
+    .filter((entry) => {
+      const custody = objectCustody(ledger.stage, entry.object);
+      return custody === "player" || custody === "unknown";
+    })
     .filter(
       (entry) =>
         !handoffs.some((handoff) => sameObject(handoff.object, entry.object)),
@@ -211,6 +238,19 @@ function resolveHandoffs(
     ) {
       continue;
     }
+    const custody = custodyFor(ledger.stage, player, handoff.object);
+    // 已知在别人手里或已经被放下时，不能靠一句递出把它悄悄改成玩家持有。
+    if (custody === "elsewhere") {
+      continue;
+    }
+    // 同一句里又收回的递出不算还悬着的 offer。
+    if (
+      (player.withdrawals ?? []).some((withdrawal) =>
+        sameObject(withdrawal.object, handoff.object),
+      )
+    ) {
+      continue;
+    }
     const matches: string[] = [];
     for (const item of [
       ...carried,
@@ -231,7 +271,7 @@ function resolveHandoffs(
       object: handoff.object,
       recipient: character.id,
       recipientName: character.name,
-      ...(ambiguousMatches(matches, handoff.object)
+      ...(custody === "ambiguous" || ambiguousMatches(matches, handoff.object)
         ? { ambiguous: true }
         : {}),
       confirmed: false,
@@ -537,5 +577,40 @@ export function resolveBeat(
         )
         .slice(0, SESSION_LIMITS.pendingHandoffs)
         .map(({ confirmed: _confirmed, ...handoff }) => handoff);
-  return { moved, player, thoughts: resolved, dropped, handoffs, pending };
+
+  // stage 里没有这件东西、也没有别的归属事实时，这次有原文支撑的递出
+  // 本身就是玩家带着它的证据：补一条最小的「随身」事实，让人物提示、
+  // 结算和执笔看到同一个归属；不写它具体放在哪里。
+  const seededChanges: PlayerChange[] = [];
+  for (const handoff of handoffs) {
+    if (handoff.confirmed || handoff.ambiguous) {
+      continue;
+    }
+    if (objectCustody(input.ledger.stage, handoff.object) !== "unknown") {
+      continue;
+    }
+    if (
+      player.changes.some((change) =>
+        sameObject(change.fact, handoff.object),
+      ) ||
+      seededChanges.some((change) =>
+        sameObject(change.fact, handoff.object),
+      )
+    ) {
+      continue;
+    }
+    seededChanges.push({ kind: "carry", fact: handoff.object });
+  }
+  const effectivePlayer =
+    seededChanges.length === 0
+      ? player
+      : { ...player, changes: [...player.changes, ...seededChanges] };
+  return {
+    moved,
+    player: effectivePlayer,
+    thoughts: resolved,
+    dropped,
+    handoffs,
+    pending,
+  };
 }

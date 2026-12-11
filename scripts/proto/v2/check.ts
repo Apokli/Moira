@@ -1963,6 +1963,467 @@ async function main(): Promise<void> {
     fail("换场后仍带着上一场的待接交接");
   }
 
+  // 开场账本没有随身事实时，一次有原文支撑的递出本身要能保住待接交接：
+  // 两拍都走真实导演/人物解析，再对照人物提示、结算、执笔和存档。
+  const emptyStageLedger = cloneLedgerV2(stageLedger);
+  emptyStageLedger.stage = [];
+  emptyStageLedger.pendingHandoffs = [];
+  const emptyOfferInput = "我把值班室钥匙递给她。";
+  const emptyOfferRaw = {
+    present: ["p1", "n1"],
+    place: "",
+    time: "",
+    cue: [],
+    clock: [],
+    offstage: [],
+    player: {
+      position: {
+        fact: "",
+        source: "",
+        actor: "player",
+        happened: true,
+        kind: "other",
+      },
+      changes: [],
+      handoffs: [
+        {
+          fact: "把值班室钥匙递给她",
+          source: emptyOfferInput,
+          actor: "player",
+          happened: true,
+          object: "值班室钥匙",
+          recipient: "n1",
+        },
+      ],
+      withdrawals: [],
+    },
+  };
+  const emptyOfferDirector = parseDirectorOutput(emptyOfferRaw, {
+    bible,
+    ledger: emptyStageLedger,
+    recent: [],
+    input: emptyOfferInput,
+    advance: false,
+  });
+  const emptyDecline = parseCharacterOutput(
+    {
+      mood: "有点意外",
+      want: "等他递稳",
+      action: "",
+      line: "",
+      silent: "",
+      did: "",
+      steps: [{ action: "看着钥匙，没有伸手", line: "", boundary: false }],
+      memory: goodMemory,
+    },
+    bible.characters[1]!,
+  );
+  const emptyOffer = resolveBeat(
+    { bible, ledger: emptyStageLedger, input: emptyOfferInput },
+    emptyOfferDirector,
+    { n1: emptyDecline },
+  );
+  if (
+    emptyOffer.handoffs[0]?.confirmed !== false ||
+    emptyOffer.pending.length !== 1
+  ) {
+    fail("开场没有随身事实时，有原文支撑的递出没有留下待接交接");
+  }
+  if (
+    !emptyOffer.player.changes.some(
+      (change) =>
+        change.kind === "carry" && change.fact === "值班室钥匙",
+    )
+  ) {
+    fail("递出本身没有为开场补上最小的玩家持有事实");
+  }
+  const emptyOfferStage = buildStage(
+    { bible, ledger: emptyStageLedger, input: emptyOfferInput },
+    emptyOfferDirector,
+    emptyOffer,
+  );
+  if (
+    !emptyOfferStage.some(
+      (entry) =>
+        entry.startsWith("玩家随身：") && entry.includes("值班室钥匙"),
+    ) ||
+    emptyOfferStage.some((entry) => entry.includes("接过值班室钥匙"))
+  ) {
+    fail(`开场递出后的 stage 归属不对：${JSON.stringify(emptyOfferStage)}`);
+  }
+  const emptyOfferNext = buildNextLedger(
+    { bible, ledger: emptyStageLedger, recent: [], input: emptyOfferInput },
+    emptyOfferDirector,
+    {
+      paragraphs: ["周雾看着钥匙，没有伸手。"],
+      hint: "钥匙还在他手里。",
+      ending: null,
+    },
+    emptyOffer,
+    emptyOfferStage,
+  );
+  const emptyOfferReloaded = parseLedgerV2(
+    JSON.parse(JSON.stringify(emptyOfferNext)),
+    bible,
+  );
+  const emptyOfferOffers = pendingOffersFor(
+    { ledger: emptyOfferReloaded },
+    { ...observeDirector, player: undefined },
+  );
+  if (
+    emptyOfferOffers.length !== 1 ||
+    (emptyOfferReloaded.pendingHandoffs ?? [])[0]?.object !== "值班室钥匙" ||
+    !emptyOfferReloaded.stage.some(
+      (entry) =>
+        entry.startsWith("玩家随身：") && entry.includes("值班室钥匙"),
+    )
+  ) {
+    fail("开场递出的待接交接没有通过存档读回");
+  }
+  const emptyOfferCharacter = buildCharacterMessages({
+    bible,
+    ledger: emptyOfferReloaded,
+    recent: [],
+    input: "我站在原地看着她。",
+    character: bible.characters[1]!,
+    protagonist: bible.characters[0]!,
+    cue: "",
+    clock: [],
+    place: "",
+    time: "",
+    pendingOffers: emptyOfferOffers,
+  })[1]?.content;
+  if (
+    typeof emptyOfferCharacter !== "string" ||
+    !emptyOfferCharacter.includes("玩家已经递到你面前") ||
+    !emptyOfferCharacter.includes("值班室钥匙")
+  ) {
+    fail("开场递出后下一拍人物输入没有拿到待接交接");
+  }
+  const emptyOfferBundle = buildWriterInput(
+    { bible, ledger: emptyStageLedger, recent: [], input: emptyOfferInput },
+    emptyOfferDirector,
+    emptyOffer,
+  );
+  const emptyOfferWriter =
+    buildWriterMessages(emptyOfferBundle.input)[1]?.content;
+  if (
+    typeof emptyOfferWriter !== "string" ||
+    !emptyOfferWriter.includes("【这一拍只递出、还没被接过】") ||
+    !emptyOfferWriter.includes("玩家随身：值班室钥匙") ||
+    emptyOfferWriter.includes("已交给")
+  ) {
+    fail("开场递出当拍执笔没有拿到同一份归属");
+  }
+
+  // 下一拍明确接过：正常解析 receives，确认易手并清掉待接。
+  const emptyObserveInput = "我站在原地看着她。";
+  const emptyObserveDirector = parseDirectorOutput(
+    {
+      present: ["p1", "n1"],
+      place: "",
+      time: "",
+      cue: [],
+      clock: [],
+      offstage: [],
+      player: {
+        position: {
+          fact: "",
+          source: "",
+          actor: "player",
+          happened: true,
+          kind: "other",
+        },
+        changes: [],
+        handoffs: [],
+        withdrawals: [],
+      },
+    },
+    {
+      bible,
+      ledger: emptyOfferReloaded,
+      recent: [],
+      input: emptyObserveInput,
+      advance: false,
+    },
+  );
+  const emptyAccept = parseCharacterOutput(
+    {
+      mood: "松了口气",
+      want: "拿稳钥匙",
+      action: "",
+      line: "",
+      silent: "",
+      did: "",
+      steps: [
+        {
+          action: "接过值班室钥匙",
+          line: "",
+          boundary: false,
+          receives: "值班室钥匙",
+        },
+      ],
+      memory: goodMemory,
+    },
+    bible.characters[1]!,
+  );
+  const emptyAccepted = resolveBeat(
+    { bible, ledger: emptyOfferReloaded, input: emptyObserveInput },
+    emptyObserveDirector,
+    { n1: emptyAccept },
+  );
+  if (
+    emptyAccepted.handoffs[0]?.confirmed !== true ||
+    emptyAccepted.pending.length !== 0 ||
+    emptyAccepted.thoughts.n1?.steps?.length !== 1
+  ) {
+    fail("开场递出后的下一拍明确接过没有按接收结算");
+  }
+  const emptyAcceptedStage = buildStage(
+    { bible, ledger: emptyOfferReloaded, input: emptyObserveInput },
+    emptyObserveDirector,
+    emptyAccepted,
+  );
+  if (
+    emptyAcceptedStage.some(
+      (entry) =>
+        entry.startsWith("玩家随身：") && entry.includes("值班室钥匙"),
+    ) ||
+    !emptyAcceptedStage.some((entry) => entry.includes("接过值班室钥匙"))
+  ) {
+    fail(`开场递出后接过，stage 没有正确易手：${JSON.stringify(emptyAcceptedStage)}`);
+  }
+  const emptyAcceptedNext = buildNextLedger(
+    { bible, ledger: emptyOfferReloaded, recent: [], input: emptyObserveInput },
+    emptyObserveDirector,
+    {
+      paragraphs: ["她接过钥匙，握在手里。"],
+      hint: "钥匙到了她手里。",
+      ending: null,
+    },
+    emptyAccepted,
+    emptyAcceptedStage,
+  );
+  const emptyAcceptedReloaded = parseLedgerV2(
+    JSON.parse(JSON.stringify(emptyAcceptedNext)),
+    bible,
+  );
+  if (
+    (emptyAcceptedReloaded.pendingHandoffs ?? []).length !== 0 ||
+    !emptyAcceptedReloaded.stage.some((entry) =>
+      entry.includes("接过值班室钥匙"),
+    )
+  ) {
+    fail("开场递出后接过，存档里没有清掉待接或留下持有人");
+  }
+  const emptyAcceptedCharacter = buildCharacterMessages({
+    bible,
+    ledger: emptyAcceptedReloaded,
+    recent: [],
+    input: "我站在门外等她。",
+    character: bible.characters[1]!,
+    protagonist: bible.characters[0]!,
+    cue: "",
+    clock: [],
+    place: "",
+    time: "",
+    pendingOffers: pendingOffersFor(
+      { ledger: emptyAcceptedReloaded },
+      emptyObserveDirector,
+    ),
+  })[1]?.content;
+  if (
+    typeof emptyAcceptedCharacter !== "string" ||
+    !emptyAcceptedCharacter.includes("手里拿着值班室钥匙") ||
+    emptyAcceptedCharacter.includes("玩家已经递到你面前")
+  ) {
+    fail("开场递出后接过，下一拍人物输入没有切到持有人状态");
+  }
+  const emptyAcceptedBundle = buildWriterInput(
+    { bible, ledger: emptyOfferReloaded, recent: [], input: emptyObserveInput },
+    emptyObserveDirector,
+    emptyAccepted,
+  );
+  const emptyAcceptedWriter =
+    buildWriterMessages(emptyAcceptedBundle.input)[1]?.content;
+  if (
+    typeof emptyAcceptedWriter !== "string" ||
+    !emptyAcceptedWriter.includes("已交给") ||
+    emptyAcceptedWriter.includes("【这一拍只递出、还没被接过】")
+  ) {
+    fail("开场递出后接过，执笔没有拿到已确认交接");
+  }
+
+  // 下一拍没有 receives、只有 typed uses：动作不能让钥匙越过待接交接。
+  const emptyUse = parseCharacterOutput(
+    {
+      mood: "不想再等",
+      want: "把门打开",
+      action: "",
+      line: "",
+      silent: "",
+      did: "",
+      steps: [
+        {
+          action: "捏着钥匙侧身靠到门锁前，把钥匙齿对准锁孔推进去",
+          line: "",
+          boundary: false,
+          uses: "值班室钥匙",
+        },
+      ],
+      memory: goodMemory,
+    },
+    bible.characters[1]!,
+  );
+  const emptyUseResolved = resolveBeat(
+    { bible, ledger: emptyOfferReloaded, input: emptyObserveInput },
+    emptyObserveDirector,
+    { n1: emptyUse },
+  );
+  if (
+    emptyUseResolved.dropped[0]?.reason !== "player-conflict" ||
+    emptyUseResolved.thoughts.n1?.steps?.length !== 0 ||
+    emptyUseResolved.pending.length !== 1
+  ) {
+    fail("开场递出的待接钥匙被没有 receives 的 uses 动作绕过了");
+  }
+  const emptyUseStage = buildStage(
+    { bible, ledger: emptyOfferReloaded, input: emptyObserveInput },
+    emptyObserveDirector,
+    emptyUseResolved,
+  );
+  if (
+    !emptyUseStage.some(
+      (entry) =>
+        entry.startsWith("玩家随身：") && entry.includes("值班室钥匙"),
+    ) ||
+    emptyUseStage.some((entry) => entry.includes("锁孔"))
+  ) {
+    fail(`开场递出后未接过的使用仍进了 stage：${JSON.stringify(emptyUseStage)}`);
+  }
+  const emptyUseNext = buildNextLedger(
+    { bible, ledger: emptyOfferReloaded, recent: [], input: emptyObserveInput },
+    emptyObserveDirector,
+    {
+      paragraphs: ["她没有去碰那把钥匙。"],
+      hint: "钥匙还在他手里。",
+      ending: null,
+    },
+    emptyUseResolved,
+    emptyUseStage,
+  );
+  const emptyUseReloaded = parseLedgerV2(
+    JSON.parse(JSON.stringify(emptyUseNext)),
+    bible,
+  );
+  if (
+    (emptyUseReloaded.pendingHandoffs ?? [])[0]?.object !== "值班室钥匙" ||
+    !emptyUseReloaded.stage.some(
+      (entry) =>
+        entry.startsWith("玩家随身：") && entry.includes("值班室钥匙"),
+    )
+  ) {
+    fail("一次失败的 uses 动作把开场递出的待接交接丢掉了");
+  }
+
+  // 已经落盘、但 stage 还没补随身事实的旧待接也要按同一份证据工作。
+  const unseededLedger = cloneLedgerV2(emptyOfferReloaded);
+  unseededLedger.stage = [];
+  const unseededLoaded = parseLedgerV2(
+    JSON.parse(JSON.stringify(unseededLedger)),
+    bible,
+  );
+  const unseededOffers = pendingOffersFor(
+    { ledger: unseededLoaded },
+    emptyObserveDirector,
+  );
+  const unseededUse = resolveBeat(
+    { bible, ledger: unseededLoaded, input: emptyObserveInput },
+    emptyObserveDirector,
+    { n1: emptyUse },
+  );
+  const unseededStage = buildStage(
+    { bible, ledger: unseededLoaded, input: emptyObserveInput },
+    emptyObserveDirector,
+    unseededUse,
+  );
+  if (
+    unseededOffers.length !== 1 ||
+    unseededUse.dropped[0]?.reason !== "player-conflict" ||
+    unseededUse.pending.length !== 1 ||
+    !unseededStage.some(
+      (entry) =>
+        entry.startsWith("玩家随身：") && entry.includes("值班室钥匙"),
+    )
+  ) {
+    fail("旧存档里没有随身事实的待接交接没有按递出证据继续生效");
+  }
+
+  // 已知持有人/已放下/多件对不上时，旧的待接不能反向把东西写回玩家。
+  const staleHolderLedger = cloneLedgerV2(emptyOfferReloaded);
+  staleHolderLedger.stage = ["周雾：接过值班室钥匙"];
+  if (
+    pendingOffersFor(
+      { ledger: staleHolderLedger },
+      { ...observeDirector, player: undefined },
+    ).length !== 0
+  ) {
+    fail("已知持有人冲突时仍把待接交接给了人物");
+  }
+  const staleHolderResolution = resolveBeat(
+    { bible, ledger: staleHolderLedger, input: emptyObserveInput },
+    emptyObserveDirector,
+    { n1: emptyDecline },
+  );
+  if (
+    staleHolderResolution.pending.length !== 0 ||
+    buildStage(
+      { bible, ledger: staleHolderLedger, input: emptyObserveInput },
+      emptyObserveDirector,
+      staleHolderResolution,
+    ).some(
+      (entry) =>
+        entry.startsWith("玩家随身：") && entry.includes("值班室钥匙"),
+    )
+  ) {
+    fail("已知持有人冲突时待接交接仍被写回了玩家");
+  }
+  const staleOfferDirector = parseDirectorOutput(emptyOfferRaw, {
+    bible,
+    ledger: staleHolderLedger,
+    recent: [],
+    input: emptyOfferInput,
+    advance: false,
+  });
+  const staleOffer = resolveBeat(
+    { bible, ledger: staleHolderLedger, input: emptyOfferInput },
+    staleOfferDirector,
+    { n1: emptyDecline },
+  );
+  if (staleOffer.handoffs.length !== 0 || staleOffer.pending.length !== 0) {
+    fail("已知持有人冲突时新的递出仍被收下了");
+  }
+  const emptyPlacedLedger = cloneLedgerV2(emptyOfferReloaded);
+  emptyPlacedLedger.stage = ["玩家道具：值班室钥匙"];
+  if (
+    pendingOffersFor(
+      { ledger: emptyPlacedLedger },
+      { ...observeDirector, player: undefined },
+    ).length !== 0
+  ) {
+    fail("已经放下的东西又被待接交接写回了玩家");
+  }
+  const emptyAmbiguousLedger = cloneLedgerV2(emptyOfferReloaded);
+  emptyAmbiguousLedger.stage = ["玩家随身：值班室钥匙甲；值班室钥匙乙"];
+  if (
+    pendingOffersFor(
+      { ledger: emptyAmbiguousLedger },
+      { ...observeDirector, player: undefined },
+    ).length !== 0
+  ) {
+    fail("有多件对得上的东西时仍替玩家挑了一件");
+  }
+
   // 收回待接交接走真实导演解析：普通 changes 收不下「收回口袋」，
   // 必须靠同一次导演调用里的 withdrawals，不能靠测试直接塞 player。
   const withdrawInput = "我把值班室钥匙收回口袋。";

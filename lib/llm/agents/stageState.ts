@@ -546,6 +546,114 @@ function ownerFacts(
   return owners;
 }
 
+/**
+ * 上一拍 stage 对某件东西的归属证据：
+ * - player：明确在玩家身上，或玩家这一句自己拿起来的；
+ * - ambiguous：玩家这边有多件能对上，不能替玩家挑一件；
+ * - elsewhere：已知在别处/别人手里，或已经被放下；
+ * - unknown：stage 里没有这件东西的事实，只能由已记录的递出本身作证。
+ */
+export type ObjectCustody = "player" | "ambiguous" | "elsewhere" | "unknown";
+
+function carriedItemsOf(stage: string[]): string[] {
+  return stage.flatMap((item) =>
+    splitFacts(stripPrefix(item, STAGE_PLAYER_CARRY)),
+  );
+}
+
+function placedItemsOf(stage: string[]): string[] {
+  return stage.flatMap((item) =>
+    splitFacts(stripPrefix(item, STAGE_PLAYER_PROP)),
+  );
+}
+
+/** 这条事实是不是在说「谁拿着/在用这件东西」，而不是仅仅看见或提到。 */
+function custodyMention(fact: string, object: string): boolean {
+  const keys = [objectKey(object), objectHeadOfObject(object)];
+  return fact
+    .split(CLAUSE_SPLIT)
+    .map((part) => trimFact(part))
+    .filter((part) => part !== "")
+    .some((clause) => {
+      const text = normalize(clause);
+      const mentions = keys.some(
+        (key) => key.length >= 2 && text.includes(key),
+      );
+      return (
+        mentions && (dependsOnHeld(clause, object) || PROP_VERB.test(clause))
+      );
+    });
+}
+
+/**
+ * 从 stage 读某件东西的归属。没有 stage 事实不等于东西不存在：一次被原文
+ * 支撑的递出本身就能证明玩家当时带着它，所以返回 unknown 交给调用方。
+ */
+export function objectCustody(
+  stage: string[],
+  object: string,
+): ObjectCustody {
+  const name = trimFact(object);
+  if (name === "") {
+    return "unknown";
+  }
+  const carried = carriedItemsOf(stage).filter((item) =>
+    sameObject(item, name),
+  );
+  const placed = placedItemsOf(stage).filter((item) =>
+    sameObject(item, name),
+  );
+  // 有精确同名件时只看它，避免「钥匙」把「钥匙扣」也算成另一件待选的东西；
+  // 没有精确同名件时才按泛称统计，多件对得上就不替玩家挑。
+  const key = objectKey(name);
+  const exactCarried = carried.filter((item) => objectKey(item) === key);
+  const exactPlaced = placed.filter((item) => objectKey(item) === key);
+  const carriedKeys = new Set(
+    (exactCarried.length > 0 ? exactCarried : carried).map(objectKey),
+  );
+  const placedKeys = new Set(
+    (exactPlaced.length > 0 ? exactPlaced : placed).map(objectKey),
+  );
+  if (
+    carriedKeys.size > 1 ||
+    (carriedKeys.size === 1 && placedKeys.size > 0)
+  ) {
+    return "ambiguous";
+  }
+  if (carriedKeys.size === 1) {
+    return "player";
+  }
+  if (placedKeys.size > 0) {
+    return "elsewhere";
+  }
+  if (ownerFacts(stage).some((owner) => sameObject(owner.object, name))) {
+    return "elsewhere";
+  }
+  for (const entry of stage) {
+    const index = entry.indexOf("：");
+    if (index < 0) {
+      continue;
+    }
+    const fact = trimFact(entry.slice(index + 1));
+    if (fact === "") {
+      continue;
+    }
+    if (
+      entry.startsWith(STAGE_PLAYER_POSITION) ||
+      entry.startsWith(STAGE_LEGACY_PLAYER)
+    ) {
+      if (custodyMention(fact, name)) {
+        return "player";
+      }
+      continue;
+    }
+    if (custodyMention(fact, name)) {
+      return "elsewhere";
+    }
+  }
+  return "unknown";
+}
+
 export interface DroppedBeatAction {
   id: string;
   action: string;
