@@ -22,7 +22,7 @@ import { parsePlayerFacts } from "@/lib/llm/agents/stageState";
 export const DIRECTOR_SYSTEM_PROMPT = [
   "你是「导演」。你只排场面，不替人物想事，也不写正文。只输出 JSON，不要 Markdown 代码块，不要解释。",
   "输出必须严格符合这个结构：",
-  '{"present":["人物id"],"place":"此刻在哪","time":"此刻什么时候","cue":[{"id":"人物id","cue":"一句舞台提示"}],"clock":[{"when":"什么时候","what":"会发生什么"}],"offstage":["不在场但正在发生的事"],"player":{"position":{"fact":"从 source 里原样抄出的姿态/位置；没写就不给","source":"这一句里原样出现的依据"},"changes":[{"kind":"carry|prop","fact":"从 source 里原样抄出的拿放动作，不带我","source":"这一句里原样出现的依据"}]}}',
+  '{"present":["人物id"],"place":"此刻在哪","time":"此刻什么时候","cue":[{"id":"人物id","cue":"一句舞台提示"}],"clock":[{"when":"什么时候","what":"会发生什么"}],"offstage":["不在场但正在发生的事"],"player":{"position":{"fact":"从 source 里原样抄出的姿态/位置；没写就不给","source":"玩家输入里完整的一个小句/整句","actor":"player|other","happened":true,"kind":"pose|move|observe|other"},"changes":[{"kind":"carry|prop","fact":"从 source 里原样抄出的拿放动作，不带我","source":"玩家输入里完整的一个小句/整句","actor":"player|other","happened":true}]}}',
   "你的工作只有三件：谁还在场上、此刻在哪/什么时候、台面上有什么正在发生。",
   "present 默认沿用上一拍；只有世界里已有的人物才能进场，不许凭空造人。玩家控制的主角可以留在场上，但不要替主角行动。",
   "place / time 只有玩家这一句写了移动、或按了「快进到下一个场景」才变；否则照抄上一拍的 place / time，一个字都不要改。",
@@ -33,12 +33,13 @@ export const DIRECTOR_SYSTEM_PROMPT = [
   "尤其不要写这些词：想要、想让、打算、应该、必须、逼、命令、要她、要让他。cue 是外部条件，不是人物的欲望。",
   "cue 必须和【上一拍结束时的可见状态】接得上：玩家上一拍已经起身、离开长凳、把器械放回架，这一拍就仍在那个位置，不许又躺回长凳；已经放回架上的器械，不许无动作地回到谁手里。",
   "玩家这一句只写对白时，主角的位置、姿势、手里的东西都不变。",
-  "player 只收主角（玩家控制的「我」）这一拍已经做完、看得见的姿态和道具变化；每一条 source 必须从【玩家这一句】原样截取，fact 必须是那段 source 里的原字，不改写、不补因果。",
+  "player 只收主角（玩家控制的「我」）这一拍已经做完、看得见的姿态和道具变化；每一条都要写 actor / happened：actor 只能是 player（主角）或 other（别人），只有已经做完的才把 happened 写成 true。",
+  "每一条 source 必须引用【玩家这一句】里完整的一个小句或整句：从开头/标点起，到标点/结尾止；不要只截「坐下」「站起来」这种片段。fact 必须是 source 里的原字，不改写、不补因果。",
   "比如 source 是「然后坐起来」，position.fact 只能写「坐起来」，不要改写成「坐在卧推凳边缘」；source 是「我把水壶放回架上」，change.fact 写「把水壶放回架上」。",
   "一句里先躺下又坐起来时，position 只取这一拍结束时最后的姿态，中途的姿态不要写；多件东西各写一条 change，不要合并。",
-  "否定、愿望、准备、观察别人、对白里的内容都不算：我没起身 / 我看着她坐下 / 我说「我拿起水壶」 / 刚才她拿起哑铃的时候，我一句话也没说，这些都不要收。",
-  "主语省略、但上下文明确是主角自己做的（比如「起身退到旁边」）可以收；拿不准就不收，宁可留空。",
-  "kind：carry 是主角拿起、接过、带上或穿在身上；prop 是主角放下、放回、递给别人或留在场上。fact 不带「我」，要能看出是同一件具体东西。",
+  "position.kind 只能是 pose（姿态）或 move（移动）；观察、对白、没有发生的动作不要写进 position。changes.kind 只能是 carry（拿起/接过/带上/穿在身上）或 prop（放下/放回/递给别人/留在场上）。",
+  "否定、愿望、准备、观察别人、对白里的内容都不要收：我没起身 / 我看着她坐下 / 我说「我拿起水壶」 / 刚才她拿起哑铃的时候，我一句话也没说。",
+  "主语省略、但上下文明确是主角自己做的（比如「起身退到旁边」）可以收；这时 source 要覆盖整句，让上下文足以看出是谁。拿不准就不收，宁可留空。",
   "player 没有可靠变化时给空：position 的 fact / source 都写空字符串，changes 给 []。",
   "cue 不要要求人物向玩家提问，也不要要求玩家回答；这一拍可以只是看完、沉默、换个站姿、继续练。同一拍不要让所有在场人物都向玩家要一个答案。",
   "clock 写 0–2 条会自己往前走的外部事件，比如「九点半熄灯」「三天后稽核组来查账」。",
@@ -213,7 +214,7 @@ export function parseDirectorOutput(
     cue,
     clock,
     offstage,
-    player: parsePlayerFacts(record.player, input.input, input.bible),
+    player: parsePlayerFacts(record.player, input.input),
   };
 }
 

@@ -566,50 +566,68 @@ async function main(): Promise<void> {
     input,
     advance: false,
   });
+  const evidence = (
+    fact: string,
+    source: string,
+    extra: Record<string, unknown> = {},
+  ) => ({ fact, source, actor: "player", happened: true, ...extra });
+  const positionEvidence = (
+    fact: string,
+    source: string,
+    kind: "pose" | "move" | "observe" | "other" = "move",
+  ) => evidence(fact, source, { kind });
+  const changeEvidence = (
+    kind: "carry" | "prop",
+    fact: string,
+    source: string,
+    extra: Record<string, unknown> = {},
+  ) => ({ kind, ...evidence(fact, source, extra) });
+
+  // 片段证据再「自洽」也不收：source 必须覆盖完整小句/整句。
   const observed = parseDirectorOutput(
     {
       player: {
-        position: { fact: "坐下", source: "她坐下" },
+        position: positionEvidence("坐下", "她坐下", "pose"),
         changes: [],
       },
     },
     directorFor("我看着她坐下。"),
   );
   if (observed.player?.position !== "") {
-    fail("观察 NPC 坐下被写成了玩家位置");
+    fail("只截「坐下」的片段依据被当成了玩家位置");
   }
   const observedItem = parseDirectorOutput(
     {
       player: {
         position: { fact: "", source: "" },
         changes: [
-          { kind: "carry", fact: "拿起哑铃", source: "她拿起哑铃" },
+          changeEvidence("carry", "拿起哑铃", "她拿起哑铃"),
         ],
       },
     },
     directorFor("刚才她拿起哑铃的时候，我一句话也没说。"),
   );
   if (observedItem.player?.changes.length !== 0) {
-    fail("观察 NPC 拿起东西被写成了玩家道具");
+    fail("只截 NPC 动作的片段依据被当成了玩家道具");
   }
   const negatedModel = parseDirectorOutput(
     {
       player: {
-        position: { fact: "站起来", source: "没有站起来" },
+        position: positionEvidence("站起来", "站起来", "pose"),
         changes: [],
       },
     },
     directorFor("我没有站起来，只看着她。"),
   );
   if (negatedModel.player?.position !== "") {
-    fail("否定动作被写成了玩家位置");
+    fail("只截「站起来」的片段依据被当成了玩家位置");
   }
   const quotedModel = parseDirectorOutput(
     {
       player: {
         position: { fact: "", source: "" },
         changes: [
-          { kind: "carry", fact: "拿起水壶", source: "我拿起水壶" },
+          changeEvidence("carry", "拿起水壶", "我拿起水壶"),
         ],
       },
     },
@@ -623,7 +641,7 @@ async function main(): Promise<void> {
       player: {
         position: { fact: "", source: "" },
         changes: [
-          { kind: "carry", fact: "拿起水壶", source: "我拿起哑铃" },
+          changeEvidence("carry", "拿起水壶", "我拿起哑铃"),
         ],
       },
     },
@@ -632,12 +650,57 @@ async function main(): Promise<void> {
   if (unsupportedModel.player?.changes.length !== 0) {
     fail("source 对不上的变化没有被拒绝");
   }
+  const observationAsPosition = parseDirectorOutput(
+    {
+      player: {
+        position: positionEvidence("我只是看着", "我只是看着", "observe"),
+        changes: [],
+      },
+    },
+    directorFor("我只是看着。"),
+  );
+  if (observationAsPosition.player?.position !== "") {
+    fail("observe 类型被写成了玩家位置");
+  }
+  const missingKind = parseDirectorOutput(
+    {
+      player: {
+        position: evidence("我只是看着", "我只是看着"),
+        changes: [],
+      },
+    },
+    directorFor("我只是看着。"),
+  );
+  if (missingKind.player?.position !== "") {
+    fail("缺 position.kind 的条目没有被拒绝");
+  }
+  const missingHappened = parseDirectorOutput(
+    {
+      player: {
+        position: {
+          fact: "起身退到旁边",
+          source: "起身退到旁边",
+          actor: "player",
+          kind: "move",
+        },
+        changes: [],
+      },
+    },
+    directorFor("起身退到旁边。"),
+  );
+  if (missingHappened.player?.position !== "") {
+    fail("缺 happened 的条目没有被拒绝");
+  }
   const explicitModel = parseDirectorOutput(
     {
       player: {
-        position: { fact: "起身退到旁边", source: "我起身退到旁边" },
+        position: positionEvidence("起身退到旁边", "我起身退到旁边"),
         changes: [
-          { kind: "carry", fact: "拿起毛巾", source: "拿起毛巾" },
+          changeEvidence(
+            "carry",
+            "拿起毛巾",
+            "我起身退到旁边，拿起毛巾",
+          ),
         ],
       },
     },
@@ -652,19 +715,25 @@ async function main(): Promise<void> {
   const paraphrasedModel = parseDirectorOutput(
     {
       player: {
-        position: { fact: "坐在卧推凳边缘", source: "然后坐起来" },
+        position: positionEvidence(
+          "坐在卧推凳边缘",
+          "我躺在卧推凳上，把12公斤的哑铃举了几组，然后坐起来",
+        ),
         changes: [],
       },
     },
     directorFor("我躺在卧推凳上，把12公斤的哑铃举了几组，然后坐起来。"),
   );
-  if (paraphrasedModel.player?.position !== "坐起来") {
-    fail("模型改写了 fact 时没有退回 source 里的原文动作");
+  if (paraphrasedModel.player?.position !== "") {
+    fail("fact 不是 source 原字时没有被拒绝");
   }
   const ambiguousSource = parseDirectorOutput(
     {
       player: {
-        position: { fact: "站在旁边", source: "我起身退到旁边，顺手拿起毛巾" },
+        position: positionEvidence(
+          "站在旁边",
+          "我起身退到旁边，顺手拿起毛巾",
+        ),
         changes: [],
       },
     },
@@ -676,19 +745,22 @@ async function main(): Promise<void> {
   const observedWhole = parseDirectorOutput(
     {
       player: {
-        position: { fact: "站在卧推凳旁", source: "我看着她坐下" },
+        position: evidence("坐下", "我看着她坐下", {
+          actor: "other",
+          kind: "pose",
+        }),
         changes: [],
       },
     },
     directorFor("我看着她坐下。"),
   );
   if (observedWhole.player?.position !== "") {
-    fail("整句 source 里混着 NPC 动作时仍写成了玩家位置");
+    fail("actor 不是 player 的整句证据被写成了玩家位置");
   }
   const omittedSubject = parseDirectorOutput(
     {
       player: {
-        position: { fact: "起身退到旁边", source: "起身退到旁边" },
+        position: positionEvidence("起身退到旁边", "起身退到旁边"),
         changes: [],
       },
     },
@@ -697,13 +769,36 @@ async function main(): Promise<void> {
   if (omittedSubject.player?.position !== "起身退到旁边") {
     fail("上下文明确是主角的省略主语动作没有被收下");
   }
+  const partialOmitted = parseDirectorOutput(
+    {
+      player: {
+        position: positionEvidence("退到旁边", "退到旁边"),
+        changes: [],
+      },
+    },
+    directorFor("我站起身，退到旁边。"),
+  );
+  if (partialOmitted.player?.position !== "") {
+    fail("省略主语时只截后半句的 source 没有被拒绝");
+  }
+  const wholeOmitted = parseDirectorOutput(
+    {
+      player: {
+        position: positionEvidence("退到旁边", "我站起身，退到旁边"),
+        changes: [],
+      },
+    },
+    directorFor("我站起身，退到旁边。"),
+  );
+  if (wholeOmitted.player?.position !== "退到旁边") {
+    fail("省略主语但 source 覆盖整句时没有被收下");
+  }
   const directFacts = parsePlayerFacts(
     {
-      position: { fact: "起身退到旁边", source: "起身退到旁边" },
+      position: positionEvidence("起身退到旁边", "起身退到旁边"),
       changes: [],
     },
     "起身退到旁边。",
-    bible,
   );
   if (directFacts.position !== "起身退到旁边") {
     fail("parsePlayerFacts 没有收下明确的省略主语动作");
@@ -786,6 +881,81 @@ async function main(): Promise<void> {
     ) {
       fail(
         `${label}：换场时没有只带走还拿着的那一件：${JSON.stringify(relocatedItems)}`,
+      );
+    }
+  }
+
+  // 同名但不同规格的两件东西：泛称「哑铃」对不上唯一目标时，不猜、不改归属。
+  const dumbbellAdded = stageOf(
+    "我拿起12公斤的哑铃，又拿起30公斤的哑铃。",
+    emptyStage,
+    playerDirector("", [
+      { kind: "carry", fact: "拿起12公斤的哑铃" },
+      { kind: "carry", fact: "拿起30公斤的哑铃" },
+    ]),
+  );
+  const dumbbellLedger = cloneLedgerV2(emptyStage);
+  dumbbellLedger.stage = dumbbellAdded;
+  const genericReturn = stageOf(
+    "我把哑铃放回架上。",
+    dumbbellLedger,
+    playerDirector("", [{ kind: "prop", fact: "把哑铃放回架上" }]),
+  );
+  const genericCarry =
+    genericReturn.find((entry) => entry.startsWith("玩家随身：")) ?? "";
+  if (
+    !genericCarry.includes("12公斤") ||
+    !genericCarry.includes("30公斤") ||
+    genericReturn.some((entry) => entry.startsWith("玩家道具："))
+  ) {
+    fail(
+      `泛称哑铃对不上唯一目标时仍改了归属：${JSON.stringify(genericReturn)}`,
+    );
+  }
+
+  for (const [keep, drop] of [
+    ["12公斤", "30公斤"],
+    ["30公斤", "12公斤"],
+  ] as const) {
+    const explicitReturn = stageOf(
+      `我把${drop}的哑铃放回架上。`,
+      dumbbellLedger,
+      playerDirector("", [
+        { kind: "prop", fact: `把${drop}的哑铃放回架上` },
+      ]),
+    );
+    const explicitCarry =
+      explicitReturn.find((entry) => entry.startsWith("玩家随身：")) ?? "";
+    if (
+      !explicitCarry.includes(keep) ||
+      explicitCarry.includes(drop) ||
+      !explicitReturn.some(
+        (entry) =>
+          entry.startsWith("玩家道具：") && entry.includes(drop),
+      )
+    ) {
+      fail(
+        `明确写${drop}时没有只移动那一件：${JSON.stringify(explicitReturn)}`,
+      );
+    }
+    const afterExplicit = cloneLedgerV2(emptyStage);
+    afterExplicit.stage = explicitReturn;
+    const explicitMoved = stageOf(
+      "",
+      afterExplicit,
+      { ...playerDirector(), place: "门外" },
+      stageThoughts,
+      true,
+    );
+    if (
+      !explicitMoved.some(
+        (entry) =>
+          entry.startsWith("玩家随身：") && entry.includes(keep),
+      ) ||
+      explicitMoved.some((entry) => entry.includes(drop))
+    ) {
+      fail(
+        `换场时没有只带走还拿着的${keep}：${JSON.stringify(explicitMoved)}`,
       );
     }
   }
@@ -1350,11 +1520,14 @@ async function main(): Promise<void> {
     fail("导演 cue 仍在要求重复上一拍的背景");
   }
   if (
-    !DIRECTOR_SYSTEM_PROMPT.includes("source 必须从【玩家这一句】原样截取") ||
+    !DIRECTOR_SYSTEM_PROMPT.includes("完整的一个小句或整句") ||
+    !DIRECTOR_SYSTEM_PROMPT.includes("actor") ||
+    !DIRECTOR_SYSTEM_PROMPT.includes("happened") ||
+    !DIRECTOR_SYSTEM_PROMPT.includes("position.kind") ||
     !DIRECTOR_SYSTEM_PROMPT.includes("我看着她坐下") ||
     !DIRECTOR_SYSTEM_PROMPT.includes("刚才她拿起哑铃的时候")
   ) {
-    fail("导演提示没有写清玩家状态的原文依据和反例");
+    fail("导演提示没有写清玩家状态的完整证据和结构字段");
   }
   // 判重只作回归断言：同样的收尾句再出现，必须能被独立认出。
   if (

@@ -67,122 +67,100 @@ function hasObject(fact: string): string {
   return "";
 }
 
+function objectKey(fact: string): string {
+  return normalize(hasObject(fact)).replace(/的/g, "");
+}
+
 function sameObject(a: string, b: string): boolean {
-  const left = normalize(hasObject(a));
-  const right = normalize(hasObject(b));
+  const left = objectKey(a);
+  const right = objectKey(b);
   if (left.length < 2 || right.length < 2) {
     return false;
   }
-  return left.includes(right) || right.includes(left);
+  return left === right || left.includes(right) || right.includes(left);
 }
 
 const MAX_PLAYER_CHANGES = 6;
 const FACT_PREFIX =
   /^(?:(?:我|我们|咱们|咱)(?:自己)?|然后|接着|随后|于是|便|就|才|先|再)+/;
-const SOURCE_BLOCK =
-  /没有|没|未|别|不要|不必|不用|并未|不曾|不再|不想|不打算|不准备|试图|试着|差点|险些|几乎|想|要|打算|准备|不/;
-const CLAUSE_BREAK = /[，,；;。！？!?\n]/;
-const NPC_PRONOUNS = ["她们", "他们", "它们", "她", "他", "它"];
+const CLAUSE_BOUNDARY = /[，,；;。！？!?\n]/;
+const SENTENCE_BOUNDARY = /[。！？!?\n]/;
+const PLAYER_MARK = /我|我们|咱们|咱/;
 
-/** source 必须是这一句里原样出现的依据；它只能证明有出处，不能证明语义。 */
-function sourceSpan(input: string, raw: unknown): string {
+/**
+ * source 必须是玩家输入里一个完整的小句或整句：从开头/标点起，到标点/结尾止。
+ * 省略主语的 source 必须覆盖整句，保证导演引用的是能判断 referent 的上下文，
+ * 而不是「坐下」「站起来」这种从中间抠出来的片段。
+ */
+function completeClause(input: string, raw: unknown): string {
   if (typeof raw !== "string") {
     return "";
   }
-  const source = raw.replace(/\s+/g, " ").trim();
+  const visible = stripQuotes(input);
+  const source = trimFact(raw);
   if (source === "" || HAS_QUOTE.test(source)) {
     return "";
   }
-  const visible = stripQuotes(input);
-  return visible.includes(source) ? source : "";
+  const start = visible.indexOf(source);
+  if (start < 0 || visible.indexOf(source, start + 1) >= 0) {
+    return "";
+  }
+  const end = start + source.length;
+  const before = start === 0 ? "" : visible.charAt(start - 1);
+  const after = end >= visible.length ? "" : visible.charAt(end);
+  if (
+    before !== "" &&
+    !CLAUSE_BOUNDARY.test(before) &&
+    !/\s/.test(before)
+  ) {
+    return "";
+  }
+  if (
+    after !== "" &&
+    !CLAUSE_BOUNDARY.test(after) &&
+    !/\s/.test(after)
+  ) {
+    return "";
+  }
+
+  if (!PLAYER_MARK.test(source)) {
+    let sentenceStart = start;
+    while (
+      sentenceStart > 0 &&
+      !SENTENCE_BOUNDARY.test(visible.charAt(sentenceStart - 1))
+    ) {
+      sentenceStart -= 1;
+    }
+    let sentenceEnd = end;
+    while (
+      sentenceEnd < visible.length &&
+      !SENTENCE_BOUNDARY.test(visible.charAt(sentenceEnd))
+    ) {
+      sentenceEnd += 1;
+    }
+    if (trimFact(visible.slice(sentenceStart, sentenceEnd)) !== source) {
+      return "";
+    }
+  }
+  return source;
 }
 
-function groundedFact(
-  rawFact: unknown,
-  source: string,
-  npcNames: string[],
-): string {
-  const fallback = (): string => {
-    // 只有单小句才能整段当事实；一段里有多个动作时说不清指的是哪个，宁可留空。
-    if (CLAUSE_BREAK.test(source) || mentionsOther(source, npcNames)) {
-      return "";
-    }
-    const fromSource = trimFact(source)
-      .replace(FACT_PREFIX, "")
-      .trim()
-      .slice(0, SESSION_LIMITS.stageEntry);
-    if (
-      fromSource === "" ||
-      HAS_QUOTE.test(fromSource) ||
-      !visibleDid(fromSource)
-    ) {
-      return "";
-    }
-    return sourceAttributesPlayer(source, fromSource, npcNames)
-      ? fromSource
-      : "";
-  };
-
+/** fact 必须是 source 里的原字；对不上就留空，不用 source 代替模型解释。 */
+function groundedFact(rawFact: unknown, source: string): string {
   if (typeof rawFact !== "string") {
-    return fallback();
+    return "";
   }
   const fact = trimFact(rawFact)
     .replace(FACT_PREFIX, "")
     .trim()
     .slice(0, SESSION_LIMITS.stageEntry);
-  if (fact === "" || HAS_QUOTE.test(fact) || !visibleDid(fact)) {
-    return fallback();
+  if (fact === "" || HAS_QUOTE.test(fact)) {
+    return "";
   }
-  // fact 优先用模型自己抄的那一段；对不上 source 时，只在 source 没有
-  // 提到别人、且整段仍能归到主角的情况下退回 source 本身。
-  return source.includes(fact) &&
-    sourceAttributesPlayer(source, fact, npcNames)
-    ? fact
-    : fallback();
-}
-
-function mentionsOther(source: string, npcNames: string[]): boolean {
-  const withoutPlayer = source.replace(
-    /^(?:我|我们|咱们|咱)(?:自己)?/,
-    "",
-  );
-  return [...npcNames, ...NPC_PRONOUNS].some(
-    (name) => name !== "" && withoutPlayer.includes(name),
-  );
-}
-
-/** 依据片段必须把这件事归到主角，而不是别人；省略主语时留空才算。 */
-function sourceAttributesPlayer(
-  source: string,
-  fact: string,
-  npcNames: string[],
-): boolean {
-  const index = source.indexOf(fact);
-  if (index < 0) {
-    return false;
+  if (normalize(fact).length < 2 || !source.includes(fact)) {
+    return "";
   }
-  const before = source.slice(0, index);
-  const cleaned = before.replace(/忍不住|不由得|禁不住/g, "");
-  if (SOURCE_BLOCK.test(cleaned)) {
-    return false;
-  }
-  if (NPC_PRONOUNS.some((pronoun) => fact.startsWith(pronoun))) {
-    return false;
-  }
-  let lastNpc = -1;
-  for (const name of [...npcNames, ...NPC_PRONOUNS]) {
-    if (name === "") {
-      continue;
-    }
-    lastNpc = Math.max(lastNpc, before.lastIndexOf(name));
-  }
-  const lastPlayer = Math.max(
-    before.lastIndexOf("我"),
-    before.lastIndexOf("我们"),
-    before.lastIndexOf("咱们"),
-    before.lastIndexOf("咱"),
-  );
-  return lastNpc <= lastPlayer;
+  return fact;
 }
 
 export function emptyPlayerFacts(): PlayerFacts {
@@ -190,25 +168,15 @@ export function emptyPlayerFacts(): PlayerFacts {
 }
 
 /**
- * 读导演顺带给出的玩家状态变化。所有条目默认属于主角；每条必须带
- * 这一句里的原文 source，且 fact 能落在那段 source 上。空、缺依据、
- * 引语里的假依据、否定/未完成、别人做的动作或对不上的条目都直接丢掉，
- * 不靠猜。source 校验只能证明有出处，不能证明语义。
+ * 读导演给出的玩家状态变化。每条都必须说明 actor / happened / kind，
+ * 并引用玩家输入里完整的小句；缺项、引语、片段、对不上的 fact 一律丢掉，
+ * 沿用上一拍。这里只校验证据格式，导演自己解释错仍可能发生。
  */
-export function parsePlayerFacts(
-  raw: unknown,
-  input: string,
-  bible: WorldBible,
-): PlayerFacts {
+export function parsePlayerFacts(raw: unknown, input: string): PlayerFacts {
   const facts = emptyPlayerFacts();
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return facts;
   }
-  const protagonist = pickProtagonist(bible);
-  const npcNames = bible.characters
-    .filter((character) => character.id !== protagonist?.id)
-    .map((character) => character.name.trim())
-    .filter((name) => name !== "");
   const record = raw as Record<string, unknown>;
 
   const positionRaw = record.position;
@@ -218,9 +186,16 @@ export function parsePlayerFacts(
     !Array.isArray(positionRaw)
   ) {
     const positionRecord = positionRaw as Record<string, unknown>;
-    const source = sourceSpan(input, positionRecord.source);
-    const fact = groundedFact(positionRecord.fact, source, npcNames);
-    if (source !== "" && fact !== "") {
+    const kind = positionRecord.kind;
+    const source = completeClause(input, positionRecord.source);
+    const fact = source === "" ? "" : groundedFact(positionRecord.fact, source);
+    if (
+      (kind === "pose" || kind === "move") &&
+      positionRecord.actor === "player" &&
+      positionRecord.happened === true &&
+      source !== "" &&
+      fact !== ""
+    ) {
       facts.position = fact;
       facts.positionSource = source;
     }
@@ -239,9 +214,11 @@ export function parsePlayerFacts(
     if (kind !== "carry" && kind !== "prop") {
       continue;
     }
-    const source = sourceSpan(input, change.source);
-    const fact = groundedFact(change.fact, source, npcNames);
+    const source = completeClause(input, change.source);
+    const fact = source === "" ? "" : groundedFact(change.fact, source);
     if (
+      change.actor !== "player" ||
+      change.happened !== true ||
       source === "" ||
       fact === "" ||
       objectHeadOf(fact).length < 2
@@ -297,6 +274,14 @@ function applyChanges(
   };
 
   for (const change of changes) {
+    // 泛指「哑铃」同时对上 12 公斤和 30 公斤时，不猜是哪一件：
+    // 不移动任何一件，也不写入这次放下的位置。
+    const matches = [...nextCarried, ...nextPlaced].filter((item) =>
+      sameObject(item, change.fact),
+    ).length;
+    if (matches > 1) {
+      continue;
+    }
     if (change.kind === "carry") {
       removeSame(nextPlaced, change.fact);
       put(nextCarried, change.fact);
