@@ -118,6 +118,11 @@ export interface BeatThought {
   uses?: string;
   /** 这一拍已结算的连续步骤；旧会话和旧输出没有这一项。 */
   steps?: BeatStep[];
+  /**
+   * 这一拍由托管续写里的 AI 主角产生。它说明动作/台词不是玩家原文，
+   * 只用于托管场景的展示、撤回与连续性；旧会话和普通人物没有这一项。
+   */
+  origin?: "ai";
 }
 
 export interface SessionScene {
@@ -1021,6 +1026,9 @@ function parseThought(raw: unknown, path: string): BeatThought | null {
       silent: field("silent"),
       did: field("did"),
     };
+    if (record.origin === "ai") {
+      thought.origin = "ai";
+    }
     const receives =
       typeof record.receives === "string"
         ? record.receives.trim().slice(0, SESSION_LIMITS.mindEntry)

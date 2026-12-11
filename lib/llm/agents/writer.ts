@@ -89,6 +89,45 @@ export const WRITER_SYSTEM_PROMPT = [
   "不要写未成年性内容、不要写现实政治、不要写真实伤害。",
 ].join("\n");
 
+/**
+ * 托管续写里主角由 AI 完整扮演，以下手动规则要求「主角不新增动作」，
+ * 在自动拍里会让正文只剩对面人物。只替换这些冲突规则，其余缝合、道具、
+ * 场景指导与结局约束照旧；手动回合仍用 WRITER_SYSTEM_PROMPT。
+ */
+const WRITER_MANUAL_PROTAGONIST_PREFIXES = [
+  "玩家这一句是主角这一拍唯一主动做过的事",
+  "【这一拍玩家已确认的变化（已结算）】是玩家这一句已经落实的姿态",
+  "玩家这一句只有对白时",
+  "【主角最近一次明确的立场】是玩家在更早回合写下的原文",
+  "玩家这一回合没写主角动作、只给了场景指导时",
+  "【托管续写】表示玩家这一拍没有写动作",
+  "托管续写里主角不新增动作、台词、决定、承诺或同意/拒绝",
+  "主角的反应是这一拍的点缀",
+  "不要替主角提议去某处",
+];
+
+const WRITER_AUTO_PROTAGONIST_RULES = [
+  "【托管续写：主角由 AI 扮演（覆盖以上与主角有关的手动规则）】这一拍没有玩家写下的动作；主角这一拍的动作/台词/决定已经由人物阶段结算，写在【每个人物自己的这一拍】里。执笔照它写，不要把它当成玩家新写的原文，也不要漏掉或另加。",
+  "主角是完整人物：可以主动做事、说话、做设定和当前处境内的决定，也可以和场上人物有来有回；不要整拍只写他看、等或站着不动。",
+  "玩家最近一次明确的立场或拒绝仍然优先：不要把拒绝写成同意，不要让主角在正文里接受之前拒绝的提议、交出明确拒绝交出的东西或答应新的重大承诺。",
+  "如果主角这一拍没有已结算的动作或台词，不要替他补；可以让别人先动，或只写一个停顿。",
+  "主角的动作已经结算，正文只需要把它写出来；不要用「他觉得 / 他意识到 / 他想起」补新的内心，也不要把 AI 动作写回玩家输入。",
+  "下一拍手动输入仍然由玩家决定：不要把这一拍 AI 主角的动作写成下一拍的玩家表态、承诺或物品归属。",
+];
+
+export function buildWriterSystemPrompt(auto: boolean): string {
+  if (!auto) {
+    return WRITER_SYSTEM_PROMPT;
+  }
+  const kept = WRITER_SYSTEM_PROMPT.split("\n").filter(
+    (line) =>
+      !WRITER_MANUAL_PROTAGONIST_PREFIXES.some((prefix) =>
+        line.startsWith(prefix),
+      ),
+  );
+  return [...kept, ...WRITER_AUTO_PROTAGONIST_RULES].join("\n");
+}
+
 export interface WriterInput {
   bible: WorldBible;
   ledger: LedgerV2;
@@ -118,18 +157,24 @@ function playerBeatLines(player: SettledPlayer | undefined): string {
   if (player === undefined) {
     return "";
   }
+  const auto = player.origin === "ai";
   const lines: string[] = [];
   const position = player.position.trim();
   if (position !== "") {
-    lines.push(`- ${STAGE_PLAYER_POSITION}${position}`);
+    lines.push(
+      `- ${auto ? "主角（AI 托管）位置：" : STAGE_PLAYER_POSITION}${position}`,
+    );
   }
   for (const change of player.changes) {
     const fact = change.fact.trim();
     if (fact === "") {
       continue;
     }
-    const prefix =
-      change.kind === "carry" ? STAGE_PLAYER_CARRY : STAGE_PLAYER_PROP;
+    const prefix = auto
+      ? "主角（AI 托管）动作："
+      : change.kind === "carry"
+        ? STAGE_PLAYER_CARRY
+        : STAGE_PLAYER_PROP;
     lines.push(`- ${prefix}${fact}`);
   }
   for (const handoff of player.handoffs ?? []) {
@@ -137,7 +182,7 @@ function playerBeatLines(player: SettledPlayer | undefined): string {
       continue;
     }
     lines.push(
-      `- 交接：${handoff.object}已交给${handoff.recipientName}，${handoff.recipientName}已接过`,
+      `- ${auto ? "主角（AI 托管）交接：" : "交接："}${handoff.object}已交给${handoff.recipientName}，${handoff.recipientName}已接过`,
     );
   }
   return lines.join("\n");
@@ -161,6 +206,7 @@ function thoughtLines(
   present: string[],
   thoughts: Record<string, MindBeat>,
   protagonistId: string | null,
+  auto: boolean,
 ): string {
   const lines: string[] = [];
   for (const id of present) {
@@ -170,7 +216,11 @@ function thoughtLines(
     }
     const tag =
       id === protagonistId
-        ? "（玩家控制；她的 action / line 已由玩家这一句给出，不要替她加）"
+        ? thought.origin === "ai" && auto
+          ? "（托管续写里由 AI 扮演；action / line / steps 已结算，不是玩家原文，照它写，不要另加）"
+          : auto
+            ? "（托管续写里由 AI 扮演，但这一拍没有已结算的动作/台词；不要替她补）"
+            : "（玩家控制；她的 action / line 已由玩家这一句给出，不要替她加）"
         : "";
     lines.push(`- ${nameOf(bible, id)}（id：${id}）${tag}`);
     lines.push(`  mood：${value(thought.mood)}`);
@@ -215,11 +265,16 @@ export function buildWriterMessages(input: WriterInput): ChatMessage[] {
   const beat = playerBeatLines(input.player);
   const offers = pendingOfferLines(input.player);
   const anchor = playerAnchorText(input);
+  const auto = input.auto === true;
   const stageHeading = input.settledStage
     ? "【这一拍结束时的可见状态（已结算）】"
     : "【上一拍结束时的可见状态（这一拍的起点）】";
+  const beatHeading =
+    input.player?.origin === "ai"
+      ? "【这一拍托管中主角已经做出的动作（AI 已结算，不是玩家原文）】"
+      : "【这一拍玩家已确认的变化（已结算）】";
   return [
-    { role: "system", content: WRITER_SYSTEM_PROMPT },
+    { role: "system", content: buildWriterSystemPrompt(auto) },
     {
       role: "user",
       content: [
@@ -232,12 +287,12 @@ export function buildWriterMessages(input: WriterInput): ChatMessage[] {
         describeRelationships(input.bible),
         "",
         "【玩家这一句】",
-        playerSection(input.input, input.advance, input.auto === true),
-        ...(input.auto === true
+        playerSection(input.input, input.advance, auto),
+        ...(auto
           ? [
               "",
               "【托管续写】",
-              "这一拍没有玩家输入。让场面完整走完一拍，不要以要求玩家确认普通反应收尾；主角不新增动作、台词或决定，过去明确写下的拒绝、同意和物品归属仍然有效。",
+              "这一拍没有玩家输入，主角由人物阶段完整扮演并已结算。照主角和在场人物的已结算动作/台词写完整一拍，不要以要求玩家确认普通反应收尾；不要把主角的 AI 动作写成玩家原文。玩家过去明确写下的拒绝、同意和物品归属仍然有效。",
             ]
           : []),
         ...(anchor === ""
@@ -246,7 +301,7 @@ export function buildWriterMessages(input: WriterInput): ChatMessage[] {
         ...directionSection(input.direction),
         ...(beat === ""
           ? []
-          : ["", "【这一拍玩家已确认的变化（已结算）】", beat]),
+          : ["", beatHeading, beat]),
         ...(offers === ""
           ? []
           : ["", "【这一拍只递出、还没被接过】", offers]),
@@ -279,6 +334,7 @@ export function buildWriterMessages(input: WriterInput): ChatMessage[] {
           input.present,
           input.thoughts,
           protagonist?.id ?? null,
+          auto,
         ),
         "",
         "【最近三场原文（只用来保持一致，不要复述）】",
@@ -491,6 +547,8 @@ export function stripProtagonistInvention(
 
 const WRITER_RETRY =
   "上一版不是合法的执笔输出。重写这一拍：给 2–5 段正文和一个不超过 90 字的 hint；不要新增人物动作，不要替主角加动作或台词。";
+const WRITER_AUTO_RETRY =
+  "上一版不是合法的执笔输出。重写这一拍：给 2–5 段正文和一个不超过 90 字的 hint；主角和人物的动作/台词只能来自【每个人物自己的这一拍】里已经结算的内容，不要漏掉，也不要另加。";
 const WRITER_HINT_RETRY =
   "上一版缺少 hint。保留同样的正文，补一个不超过 90 字的 hint：先一句主角看不到的态势，可再给两三个可选方向，不必催玩家回答。";
 const ECHO_RETRY =
@@ -650,8 +708,10 @@ export async function runWriter(
         const raw = await fetchCompatMessages(messages, extra, 3000);
         const parsed = parseWriterOutput(raw);
         const protagonist = pickProtagonist(input.bible);
+        // 托管续写里主角的 action/line 来自人物阶段，不是玩家原文；
+        // 不能再用「玩家没写的主角引语」清洗掉。
         const paragraphs =
-          protagonist === null
+          protagonist === null || input.auto === true
             ? parsed.paragraphs
             : stripProtagonistInvention(
                 parsed.paragraphs,
@@ -672,7 +732,9 @@ export async function runWriter(
         extra.push(
           error instanceof Error && error.message.includes("hint")
             ? WRITER_HINT_RETRY
-            : WRITER_RETRY,
+            : input.auto === true
+              ? WRITER_AUTO_RETRY
+              : WRITER_RETRY,
         );
       }
     }
@@ -689,7 +751,7 @@ export async function runWriter(
       input.present,
     );
     const inventedLine =
-      pickProtagonist(input.bible) === null
+      pickProtagonist(input.bible) === null || input.auto === true
         ? findInventedLine(value.paragraphs, input.thoughts, input.present)
         : findInventedLine(value.paragraphs, input.thoughts, input.present, {
             bible: input.bible,
@@ -746,12 +808,15 @@ export function fallbackWriter(input: WriterInput): WriterOutput {
   const paragraphs: string[] = [];
   const reactions: string[] = [];
   for (const id of input.present) {
-    if (id === protagonist?.id) {
-      continue;
-    }
     const thought = input.thoughts[id];
     if (thought === undefined) {
       continue;
+    }
+    if (id === protagonist?.id) {
+      // 手动回合主角由玩家输入写；托管回合只收已标记为 AI 结算的主角输出。
+      if (input.auto !== true || thought.origin !== "ai") {
+        continue;
+      }
     }
     const name = nameOf(input.bible, id);
     const steps = thought.steps ?? [];

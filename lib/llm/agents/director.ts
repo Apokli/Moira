@@ -58,6 +58,30 @@ export const DIRECTOR_SYSTEM_PROMPT = [
   "不要写未成年性内容、不要写现实政治、不要写真实伤害。",
 ].join("\n");
 
+/**
+ * 托管续写里主角也由人物阶段完整扮演。导演只排场面，仍不写任何人的动作，
+ * 但系统提示里「主角不新增动作」那条会让它把主角挡在场面之外；托管时换掉
+ * 这一条和「玩家控制」的在场标签，手动回合保持原文。
+ */
+const DIRECTOR_AUTO_PROTAGONIST_RULES = [
+  "【托管续写里的主角】主角也由人物阶段完整扮演：present 保留主角，cue 可以给他和在场人物同样的外部条件。你仍不替任何人写动作、台词或决定。",
+  "托管续写不是快进：不要为了推进而强制换场；只有这一场按既有规则自然走到新地点或新时间时，才更新 place / time。当前场景指导仍然有效。",
+  "托管续写里如果某个选择必须由玩家本人做新的重大承诺（重大同意、拒绝、正式承诺、拿取或交出被拒绝的东西），不要替玩家选；让场面换一个方向，先由别人行动。",
+];
+
+export function buildDirectorSystemPrompt(auto: boolean): string {
+  if (!auto) {
+    return DIRECTOR_SYSTEM_PROMPT;
+  }
+  const kept = DIRECTOR_SYSTEM_PROMPT.split("\n").filter(
+    (line) =>
+      !line.startsWith("【托管续写】表示玩家这一拍没有写动作") &&
+      !line.startsWith("托管续写不是快进") &&
+      !line.startsWith("托管续写里如果某个选择必须由玩家本人做"),
+  );
+  return [...kept, ...DIRECTOR_AUTO_PROTAGONIST_RULES].join("\n");
+}
+
 export interface DirectorInput {
   bible: WorldBible;
   ledger: LedgerV2;
@@ -68,6 +92,8 @@ export interface DirectorInput {
   auto?: boolean;
   /** 这一拍生效的场景指导；只是场外排法，不是玩家动作。 */
   direction?: string;
+  /** 主角最近一次明确表态的玩家原文；托管续写里作为场面不能越过的约束。 */
+  playerAnchor?: string;
 }
 
 export function buildDirectorMessages(
@@ -81,13 +107,18 @@ export function buildDirectorMessages(
       if (character === undefined) {
         return `- ${id}`;
       }
-      const tag = character.id === protagonist?.id ? "（玩家控制）" : "";
+      const tag =
+        character.id === protagonist?.id
+          ? input.auto === true
+            ? "（托管中由 AI 扮演）"
+            : "（玩家控制）"
+          : "";
       return `- ${character.name}（id：${character.id}）${tag}`;
     })
     .join("\n");
 
   return [
-    { role: "system", content: DIRECTOR_SYSTEM_PROMPT },
+    { role: "system", content: buildDirectorSystemPrompt(input.auto === true) },
     {
       role: "user",
       content: [
@@ -119,7 +150,14 @@ export function buildDirectorMessages(
           ? [
               "",
               "【托管续写（玩家没有写这一拍）】",
-              "接着上一拍往下排一整拍：让在场人物和世界自己行动，不要等玩家确认普通反应。主角不新增动作、台词或决定；不强制换场，只有场面自然走到新地点或新时间时才改 place / time；当前场景指导仍然有效。",
+              "接着上一拍往下排一整拍：主角也由人物阶段完整扮演，present 保留主角，cue 可以给他和在场人物同样的外部条件；你仍不替任何人写动作或台词。让场面和人物有来有回，不要等玩家确认普通反应。不强制换场，只有场面自然走到新地点或新时间时才改 place / time；当前场景指导仍然有效。",
+              ...((input.playerAnchor ?? "").trim() === ""
+                ? []
+                : [
+                    "",
+                    "【主角最近一次明确的立场（玩家原文，托管中仍然有效）】",
+                    (input.playerAnchor ?? "").trim(),
+                  ]),
             ]
           : []),
         "",

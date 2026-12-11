@@ -48,6 +48,8 @@ export interface PlayerFacts {
   handoffs?: PlayerHandoff[];
   /** 玩家这一句把还没被接过的递出收回。 */
   withdrawals?: PlayerWithdrawal[];
+  /** 托管续写里由 AI 主角产生的状态；不是玩家这一句的原文。 */
+  origin?: "ai";
 }
 
 /** 这一拍的交接结果；confirmed 才真正易手。 */
@@ -61,6 +63,11 @@ export interface SettledPlayer {
   changes: PlayerChange[];
   /** 这一拍的递出/接收结果；没人接过时 confirmed 为 false。 */
   handoffs?: SettledHandoff[];
+  /**
+   * 这些变化来自托管续写里的 AI 主角，而不是玩家这一句原文。
+   * 执笔必须照已结算动作写，但不能把它们当成玩家新的表态。
+   */
+  origin?: "ai";
 }
 
 export interface DirectorOutput {

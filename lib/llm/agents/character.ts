@@ -92,6 +92,55 @@ export interface CharacterInput {
   direction?: string;
   /** 托管续写：玩家这一拍没有动作。 */
   auto?: boolean;
+  /**
+   * 托管续写里由 AI 完整扮演主角。此时角色就是主角本人，
+   * 可以主动做动作、说话和做设定内的决定，但仍受玩家明确拒绝/立场约束。
+   */
+  autoProtagonist?: boolean;
+  /** 主角最近一次明确表态的玩家原文；只在托管续写里作为不可越过的约束。 */
+  playerAnchor?: string;
+}
+
+/**
+ * 托管续写里主角由 AI 扮演时，以下「玩家控制主角、不许写主角」的手动规则
+ * 必须让位；保留人物输出格式、记忆、steps、boundary、道具和场景指导等通用规则。
+ */
+const CHARACTER_MANUAL_PROTAGONIST_PREFIXES = [
+  "不许写主角的动作、台词、决定，也不许替主角想。",
+  "主角这一拍只做了玩家那一句里写出来的事。",
+  "玩家已经给出具体夸奖或回答时，先接住那个内容",
+  "玩家这一回合没写主角动作、只给了场景指导时",
+  "【托管续写】表示玩家这一拍没有写动作：不要停下来等玩家",
+  "托管续写里如果下一步必须由玩家本人先做选择、先答应或先动手",
+  "玩家连续两拍都在夸你时",
+  "你从上一拍结束时的可见状态接着演",
+];
+
+const AUTO_PROTAGONIST_RULES = [
+  "【托管续写：你临时扮演主角】玩家没有写这一拍；把主角当成完整人物来演：可以主动做具体的动作、说符合性格的话、做出符合设定和当前处境的真实决定，并和场上人物有来有回地互动。",
+  "只写主角自己这一拍；不要写别人的动作、台词或心理，也不要把别人没做的事写进主角的记忆。",
+  "action / line / steps 都是 AI 已经结算的主角动作，不是玩家新写的一句；具体、可执行，但不要借用玩家原文冒充新动作。",
+  "玩家最近一次明确写下的拒绝、同意、重大决定和物品归属仍然优先：不要把它们改成相反，也不要让主角接受之前拒绝的提议、交出明确拒绝交出的东西或答应新的重大承诺。",
+  "场景指导只调整这一场的节奏、语气和表现，不改写主角的性格、能力、秘密或世界规则，也不能替玩家制造新的重大同意。",
+  "如果下一步需要玩家本人做新的重大承诺、正式同意或交出被拒绝的东西，把 boundary 写在那一步之前，改做一个不越界的动作或反应。",
+  "不要为了显得主动就每拍都向别人提问、抢别人的行动或把每一拍都往上顶；先回应场上刚发生的事，让这一拍有来有回。",
+  "主角这一拍可以没有动作或台词：没有合适的反应时，让别的先行动或只写停顿；不要为了配额硬加动作。",
+  "你从上一拍结束时的可见状态接着演：已经放回架上的器械，不能无动作地回到手里；你自己的移动、姿势和手里的东西按这一拍已经做完的动作更新。",
+  "memory.view 写主角怎么看场上的人和自己现在的处境；JSON 里虽然叫「她怎么看主角」，托管时不要把自己当成旁观对象，也不要把别人的心理写进自己的记忆。",
+];
+
+/** 手动回合的人物提示保持原样；托管主角只替换冲突规则并追加约束。 */
+export function buildCharacterSystemPrompt(autoProtagonist: boolean): string {
+  if (!autoProtagonist) {
+    return CHARACTER_SYSTEM_PROMPT;
+  }
+  const kept = CHARACTER_SYSTEM_PROMPT.split("\n").filter(
+    (line) =>
+      !CHARACTER_MANUAL_PROTAGONIST_PREFIXES.some((prefix) =>
+        line.startsWith(prefix),
+      ),
+  );
+  return [...kept, ...AUTO_PROTAGONIST_RULES].join("\n");
 }
 
 /** 上一拍玩家递到这个人面前、她还没接过的物件；只给她本人看。 */
@@ -117,25 +166,32 @@ export function buildCharacterMessages(
   const previous = input.ledger.minds[character.id];
   const protagonistName = input.protagonist?.name ?? "主角";
   const pronoun = pronounOf(character);
+  const autoProtagonist =
+    input.autoProtagonist === true && input.auto === true;
   const pending = pendingOfferLines(
     input.pendingOffers ?? input.ledger.pendingHandoffs ?? [],
     character.id,
   );
+  const anchor = (input.playerAnchor ?? "").trim();
 
   return [
     {
       role: "system",
       content: [
-        CHARACTER_SYSTEM_PROMPT,
+        buildCharacterSystemPrompt(autoProtagonist),
         "",
         `你现在是：${character.name}（${pronoun}）。id：${character.id}。`,
-        `玩家控制的是：${protagonistName}。你只写 ${character.name} 自己，不写 ${protagonistName} 的动作、台词、决定，也不替 ${protagonistName} 想。`,
+        autoProtagonist
+          ? `托管续写里你临时扮演主角 ${protagonistName}；只写 ${protagonistName} 自己这一拍，不写别人的动作、台词或决定。`
+          : `玩家控制的是：${protagonistName}。你只写 ${character.name} 自己，不写 ${protagonistName} 的动作、台词、决定，也不替 ${protagonistName} 想。`,
       ].join("\n"),
     },
     {
       role: "user",
       content: [
-        `这是你（${character.name}）这一拍。只回答你自己的感受、动作、台词和记忆。`,
+        autoProtagonist
+          ? `这是主角 ${character.name} 这一拍。按人物设定、玩家最近一次立场和本场指导，回答主角自己的感受、动作、台词和记忆。`
+          : `这是你（${character.name}）这一拍。只回答你自己的感受、动作、台词和记忆。`,
         "",
         "【世界与你有关的部分】",
         describeWorldForCharacter(input.bible, character),
@@ -144,7 +200,9 @@ export function buildCharacterMessages(
         characterFieldLines(character).join("\n"),
         "",
         "【你自己的记忆（上一拍留下的，整份重写）】",
-        previous === undefined ? EMPTY : describeMind(previous),
+        previous === undefined
+          ? EMPTY
+          : describeMind(previous, autoProtagonist),
         "",
         "【最近三场原文】",
         input.recent.length === 0 ? RECENT_EMPTY : recentText(input.recent),
@@ -154,10 +212,19 @@ export function buildCharacterMessages(
         ...(pending.length === 0
           ? []
           : ["", "【玩家递给你、还没接过的】", ...pending]),
+        ...(input.auto === true && anchor !== ""
+          ? [
+              "",
+              "【主角最近一次明确的立场（玩家原文，托管中仍然有效）】",
+              anchor,
+            ]
+          : []),
         "",
         "【玩家这一句】",
         input.auto === true
-          ? "（托管续写：玩家这一拍没有写动作。不要等玩家，也不要向玩家要一个普通反应或确认；如果下一步必须由玩家本人做选择/答应/动手，把 boundary 写在那一步并停在它之前，或改做不需要玩家决定的事。）"
+          ? autoProtagonist
+            ? "（托管续写：玩家这一拍没有写动作。你按主角设定完整扮演这一拍；玩家最近一次明确的拒绝、同意和物品归属优先，不要替玩家做相反的重大决定。如果下一步必须由玩家本人做新的重大承诺，把 boundary 写在那一步并停在它之前。）"
+            : "（托管续写：玩家这一拍没有写动作。不要等玩家，也不要向玩家要一个普通反应或确认；如果下一步必须由玩家本人做选择/答应/动手，把 boundary 写在那一步并停在它之前，或改做不需要玩家决定的事。）"
           : input.input.trim() === ""
             ? "（玩家这一回合没有写主角动作，只给了场景指导；不要替主角补动作、台词或决定。）"
             : input.input,

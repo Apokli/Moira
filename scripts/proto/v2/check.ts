@@ -1,7 +1,7 @@
 /**
  * 无 key 三段式冒烟：强制 mock 上游，跑开场 + 3 回合。
- * 断言导演/人物/执笔三段都跑过、v2 账本结构正确、主角不进人物调用、
- * hint 不超过 90 字、正文没有复读变体。
+ * 断言导演/人物/执笔三段都跑过、v2 账本结构正确、手动回合主角不进人物调用、
+ * 托管回合主角由人物阶段扮演、hint 不超过 90 字、正文没有复读变体。
  */
 import { generateOpening } from "../../../lib/llm/generate";
 import {
@@ -42,7 +42,7 @@ import {
   DIRECTOR_SYSTEM_PROMPT,
   parseDirectorOutput,
 } from "../../../lib/llm/agents/director";
-import { parsePlayerFacts } from "../../../lib/llm/agents/stageState";
+import { parsePlayerFacts, objectCustody } from "../../../lib/llm/agents/stageState";
 import {
   endsWithQuestion,
   findEchoKind,
@@ -4899,13 +4899,24 @@ async function main(): Promise<void> {
   }
 
   // 导演/人物/执笔都收到托管说明；空输入不能再被当成「只给了场景指导」。
+  // 托管续写里主角也由人物阶段完整扮演，但只能在场景指导、玩家最近一次
+  // 立场和已结算事实之内行动。
   const autoDirectorUser = buildDirectorMessages(autoDirectorInput)[1]?.content;
   if (
     typeof autoDirectorUser !== "string" ||
     !autoDirectorUser.includes("【托管续写") ||
+    !autoDirectorUser.includes("主角也由人物阶段完整扮演") ||
     !autoDirectorUser.includes("【本场场景指导")
   ) {
     fail("导演提示没有把托管续写和当前指导一起交底");
+  }
+  const autoDirectorSystem = buildDirectorMessages(autoDirectorInput)[0]?.content;
+  if (
+    typeof autoDirectorSystem !== "string" ||
+    !autoDirectorSystem.includes("托管续写里的主角") ||
+    autoDirectorSystem.includes("玩家控制的主角不新增动作")
+  ) {
+    fail("托管导演的系统提示仍把主角挡在场外");
   }
   const autoCharacterUser = buildCharacterMessages({
     bible,
@@ -4928,6 +4939,33 @@ async function main(): Promise<void> {
   ) {
     fail("人物提示没有区分托管续写和只给指导的空回合");
   }
+  const autoProtagonistUser = buildCharacterMessages({
+    bible,
+    ledger: autoLedger,
+    recent: [],
+    input: "",
+    character: bible.characters[0]!,
+    protagonist: bible.characters[0] ?? null,
+    cue: "",
+    clock: [],
+    place: "档案室",
+    time: "夜里",
+    direction: autoDirection,
+    auto: true,
+    autoProtagonist: true,
+    playerAnchor: "我摇头，往后退了半步：「我不签。」",
+  });
+  if (
+    typeof autoProtagonistUser[0]?.content !== "string" ||
+    !autoProtagonistUser[0].content.includes("你临时扮演主角") ||
+    autoProtagonistUser[0].content.includes("不许写主角的动作") ||
+    typeof autoProtagonistUser[1]?.content !== "string" ||
+    !autoProtagonistUser[1].content.includes("【主角最近一次明确的立场") ||
+    !autoProtagonistUser[1].content.includes("我不签") ||
+    !autoProtagonistUser[1].content.includes("托管续写")
+  ) {
+    fail("托管主角没有拿到完整扮演权限和玩家立场约束");
+  }
   const autoWriterUser = buildWriterMessages({
     bible,
     ledger: autoLedger,
@@ -4943,12 +4981,35 @@ async function main(): Promise<void> {
   if (
     typeof autoWriterUser !== "string" ||
     !autoWriterUser.includes("【托管续写】") ||
+    !autoWriterUser.includes("主角由人物阶段完整扮演") ||
     autoWriterUser.includes("只给了场景指导")
   ) {
     fail("执笔提示没有区分托管续写和只给指导的空回合");
   }
+  const autoWriterSystem = buildWriterMessages({
+    bible,
+    ledger: autoLedger,
+    recent: [],
+    input: "",
+    advance: false,
+    director: autoDirectorOutput,
+    thoughts: stageThoughts,
+    present: ["p1", "n1"],
+    direction: autoDirection,
+    auto: true,
+  })[0]?.content;
+  if (
+    typeof autoWriterSystem !== "string" ||
+    !autoWriterSystem.includes("主角由 AI 扮演") ||
+    !autoWriterSystem.includes("主角是完整人物") ||
+    autoWriterSystem.includes("托管续写里主角不新增动作") ||
+    autoWriterSystem.includes("玩家这一句是主角这一拍唯一主动做过的事")
+  ) {
+    fail("托管执笔的系统提示仍把主角锁成不行动");
+  }
 
-  // 连续三拍：沿用玩家最近一次明确拒绝，不跑主角人物调用，也不强制换场。
+  // 连续三拍：主角和 NPC 都由人物阶段扮演，主角动作标成 AI 来源；
+  // 玩家最近一次明确拒绝仍然有效，不强制换场，也不把 AI 动作写回 action。
   const autoStance = "我摇头，往后退了半步：「我不签。」";
   const autoScenes: GameSession["scenes"] = [
     { id: "opening", paragraphs: ["开场。"], ledger: cloneLedgerV2(autoLedger) },
@@ -4969,6 +5030,7 @@ async function main(): Promise<void> {
   }
   let autoTurnLedger = cloneLedgerV2(autoLedger);
   const autoParagraphs: string[] = [];
+  let protagonistActed = 0;
   for (let index = 0; index < 3; index += 1) {
     const result = await generateTurnV2({
       bible,
@@ -4976,9 +5038,17 @@ async function main(): Promise<void> {
       recent: autoScenes.slice(-3).map((scene) => scene.paragraphs),
       input: "",
       auto: true,
+      playerAnchor: autoAnchor.text,
     });
-    if (result.thoughts.p1 !== undefined) {
-      fail("托管续写给主角跑了人物调用");
+    const protagonistBeat = result.thoughts.p1;
+    if (protagonistBeat === undefined || protagonistBeat.origin !== "ai") {
+      fail("托管续写没有让主角作为完整人物行动，或没有标成 AI 来源");
+    }
+    if (
+      protagonistBeat.action.trim() !== "" ||
+      protagonistBeat.line.trim() !== ""
+    ) {
+      protagonistActed += 1;
     }
     if (result.thoughts.n1 === undefined) {
       fail("托管续写没有让在场人物自己行动");
@@ -4989,7 +5059,19 @@ async function main(): Promise<void> {
     if (result.ledger.place !== autoLedger.place) {
       fail("离线托管的每一拍都被强制换了场");
     }
+    if (result.ledger.minds.p1 === undefined) {
+      fail("托管主角的记忆没有写回账本");
+    }
+    const position = result.ledger.stage.find((entry) =>
+      entry.startsWith("玩家位置："),
+    );
+    if (position === undefined) {
+      fail("托管主角结束时的可见位置没有写回 stage");
+    }
     const text = result.paragraphs.join("\n");
+    if (!text.includes(bible.characters[0]!.name)) {
+      fail("托管正文里仍然看不到主角");
+    }
     if (text.includes("我不签")) {
       fail("托管续写把主角的拒绝改写成新的动作或台词");
     }
@@ -4998,12 +5080,16 @@ async function main(): Promise<void> {
       id: `turn-${autoScenes.length}`,
       paragraphs: result.paragraphs,
       auto: true,
+      thoughts: result.thoughts,
       ledger: cloneLedgerV2(result.ledger),
     });
     autoTurnLedger = result.ledger;
   }
   if (new Set(autoParagraphs).size !== autoParagraphs.length) {
     fail("连续托管没有产出不同的几拍");
+  }
+  if (protagonistActed < 2) {
+    fail("连续托管里主角没有真的参与场面");
   }
   if (autoScenes.filter((scene) => scene.auto === true).length !== 3) {
     fail("托管场景没有带 auto 标记");
@@ -5029,14 +5115,160 @@ async function main(): Promise<void> {
   ) {
     fail("托管场景的 auto/action 标记不对");
   }
+  if (
+    autoSession.scenes
+      .slice(2)
+      .some((scene) => scene.thoughts?.p1?.origin !== "ai")
+  ) {
+    fail("托管主角的 AI 来源没有随场景存档");
+  }
   const autoRoundTrip = parseSession(JSON.parse(JSON.stringify(autoSession)));
   if (
-    autoRoundTrip.scenes.filter((scene) => scene.auto === true).length !== 3
+    autoRoundTrip.scenes.filter((scene) => scene.auto === true).length !== 3 ||
+    autoRoundTrip.scenes.slice(2).some(
+      (scene) => scene.thoughts?.p1?.origin !== "ai",
+    )
   ) {
-    fail("托管标记在存档往返后丢了");
+    fail("托管标记或 AI 来源在存档往返后丢了");
+  }
+  // 接管后的下一拍立即回到玩家权威：不跑主角人物调用，也不把 AI 记忆
+  // 当成新的玩家输入。
+  const manualAfter = await generateTurnV2({
+    bible,
+    ledger: autoTurnLedger,
+    recent: autoScenes.slice(-3).map((scene) => scene.paragraphs),
+    input: "我坐下，把杯子推回去。",
+    auto: false,
+    playerAnchor: autoAnchor.text,
+  });
+  if (manualAfter.thoughts.p1 !== undefined) {
+    fail("接管后的手动回合仍给主角跑了人物调用");
+  }
+  if (manualAfter.thoughts.n1 === undefined) {
+    fail("接管后的手动回合丢了 NPC 人物调用");
+  }
+  if (
+    buildWriterMessages({
+      bible,
+      ledger: autoTurnLedger,
+      recent: [],
+      input: "我坐下，把杯子推回去。",
+      advance: false,
+      director: autoDirectorOutput,
+      thoughts: manualAfter.thoughts,
+      present: ["p1", "n1"],
+      auto: false,
+    })[0]?.content !== WRITER_SYSTEM_PROMPT
+  ) {
+    fail("接管后的手动执笔没有回到原来的玩家权威规则");
   }
   if (directionSession.scenes[1]?.auto !== undefined) {
     fail("旧场景被强行标成了托管");
+  }
+
+  // AI 主角的物质动作也要落到同一套结算和 stage 归属里：她拿起的钥匙
+  // 下一拍仍在玩家这边；但来源标成 AI，不写成玩家原文。
+  const autoBeatLedger = { ...autoLedger, stage: [] };
+  const autoBeatDirector: DirectorOutput = {
+    present: ["p1", "n1"],
+    place: "档案室",
+    time: "夜里",
+    cue: [],
+    clock: [],
+    offstage: [],
+  };
+  const autoBeatThoughts: Record<string, MindBeat> = {
+    p1: {
+      mood: "先把东西攥稳",
+      want: "让对面先开口",
+      action: "我拿起桌上的钥匙",
+      line: "",
+      silent: "",
+      did: "",
+      origin: "ai",
+      memory: {
+        mood: "先把东西攥稳",
+        view: ["她还在等他先开口"],
+        knows: [],
+        owes: [],
+        state: [],
+        wanted: ["听她解释"],
+        whereabouts: "站在档案室门口，手里拿着钥匙",
+        lastSeen: 0,
+      },
+    },
+  };
+  const autoBeatInput = {
+    bible,
+    ledger: autoBeatLedger,
+    input: "",
+    auto: true,
+  };
+  const autoBeatResolution = resolveBeat(
+    autoBeatInput,
+    autoBeatDirector,
+    autoBeatThoughts,
+  );
+  if (
+    autoBeatResolution.player.origin !== "ai" ||
+    !autoBeatResolution.player.position.includes("钥匙") ||
+    autoBeatResolution.thoughts.p1?.action !== "我拿起桌上的钥匙"
+  ) {
+    fail("托管主角的物质动作没有按 AI 来源结算");
+  }
+  const autoBeatStage = buildStage(
+    autoBeatInput,
+    autoBeatDirector,
+    autoBeatResolution,
+  );
+  if (objectCustody(autoBeatStage, "钥匙") !== "player") {
+    fail("托管主角拿着的钥匙没有保持玩家归属");
+  }
+
+  // 兜底正文也要包含托管主角；手动兜底仍然不替玩家补动作。
+  const autoFallbackThoughts: Record<string, MindBeat> = {
+    ...autoBeatThoughts,
+    n1: {
+      mood: "",
+      want: "",
+      action: "把档案袋往桌里推了推",
+      line: "",
+      silent: "",
+      did: "",
+      memory: {
+        mood: "",
+        view: [],
+        knows: [],
+        owes: [],
+        state: [],
+        wanted: [],
+        whereabouts: "站在桌后",
+        lastSeen: 0,
+      },
+    },
+  };
+  const autoFallbackInput = {
+    bible,
+    ledger: autoBeatLedger,
+    recent: [],
+    input: "",
+    advance: false,
+    director: autoBeatDirector,
+    thoughts: autoFallbackThoughts,
+    present: ["p1", "n1"],
+    settledStage: false,
+    auto: true,
+  };
+  const autoFallback = fallbackWriter(autoFallbackInput);
+  if (
+    !autoFallback.paragraphs.join("").includes("拿起桌上的钥匙") ||
+    !autoFallback.paragraphs.join("").includes(bible.characters[0]!.name)
+  ) {
+    fail("托管兜底正文又只剩对面人物");
+  }
+  const manualFallback = fallbackWriter({ ...autoFallbackInput, auto: false });
+  if (manualFallback.paragraphs.join("").includes("拿起桌上的钥匙")) {
+    fail("手动兜底替玩家补了动作");
   }
 
   const longDirection = "导".repeat(SESSION_LIMITS.directionChars + 20);

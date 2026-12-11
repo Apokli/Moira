@@ -157,12 +157,12 @@ export function describeRelationships(bible: WorldBible): string {
     .join("\n");
 }
 
-export function describeMind(mind: Mind): string {
+export function describeMind(mind: Mind, self = false): string {
   const list = (label: string, items: string[]): string[] =>
     items.length === 0 ? [`${label}：${EMPTY}`] : [`${label}：`, ...items.map((item) => `- ${item}`)];
   return [
     `上一拍的心情：${value(mind.mood)}`,
-    ...list("她怎么看主角", mind.view),
+    ...list(self ? "她怎么看场上的人和自己" : "她怎么看主角", mind.view),
     ...list("她知道、会影响她行动的事", mind.knows),
     ...list("她欠谁的 / 谁欠她的", mind.owes),
     ...list("她自己的处境", mind.state),
@@ -209,7 +209,7 @@ export function playerSection(
   if (auto) {
     return [
       "【玩家这一拍】",
-      "（玩家开启了托管续写，这一拍没有玩家动作或台词。主角不新增动作、台词、决定或同意/拒绝；不要让任何人停下来等玩家确认普通反应。）",
+      "（玩家开启了托管续写，这一拍没有玩家写下的动作或台词。主角由 AI 按人物设定、玩家最近一次明确的立场和本场指导继续扮演；主角这一拍的动作/台词必须来自人物阶段已结算的输出，不是玩家原文，也不能凭空补。）",
     ].join("\n");
   }
   if (advance) {

@@ -297,6 +297,8 @@ export function resolveBeat(
     ledger: LedgerV2;
     input: string;
     advance?: boolean;
+    /** 托管续写：主角也由人物阶段扮演，结算时按 AI 来源处理。 */
+    auto?: boolean;
   },
   director: DirectorOutput,
   thoughts: Record<string, MindBeat>,
@@ -341,7 +343,16 @@ export function resolveBeat(
 
   for (const [id, thought] of Object.entries(thoughts)) {
     const character = input.bible.characters.find((item) => item.id === id);
-    if (id === protagonist?.id || character === undefined) {
+    if (character === undefined) {
+      resolved[id] = thought;
+      continue;
+    }
+    const autoProtagonist =
+      id === protagonist?.id &&
+      input.auto === true &&
+      thought.origin === "ai";
+    if (id === protagonist?.id && !autoProtagonist) {
+      // 手动回合主角只做玩家这一句写出的动作，不进入人物结算。
       resolved[id] = thought;
       continue;
     }
@@ -370,16 +381,15 @@ export function resolveBeat(
           visibleDid(step.action);
         // 玩家递出的同一件东西，被指定的人接过时是配合，不是抢；还没接过时，
         // 要靠这件东西才能成立的动作让位；只是看、等、回应不在这里拦。
-        const protectedObjects = [
-          ...playerObjects,
-          ...unconfirmedObjects(),
-        ].filter(
-          (object) =>
-            ![...receivedObjects].some((received) =>
-              sameObject(object, received),
-            ) &&
-            !(isReceipt && sameObject(object, receives)),
-        );
+        const protectedObjects = autoProtagonist
+          ? []
+          : [...playerObjects, ...unconfirmedObjects()].filter(
+              (object) =>
+                ![...receivedObjects].some((received) =>
+                  sameObject(object, received),
+                ) &&
+                !(isReceipt && sameObject(object, receives)),
+            );
         const uses = trimFact(step.uses ?? "");
         const explicitConflict =
           (uses !== "" &&
@@ -434,13 +444,12 @@ export function resolveBeat(
           ? undefined
           : receiptFor(handoffs, id, receives);
       const isReceipt = handoff !== undefined && visibleDid(action);
-      const protectedObjects = [
-        ...playerObjects,
-        ...unconfirmedObjects(),
-      ].filter(
-        (object) =>
-          !(isReceipt && sameObject(object, receives)),
-      );
+      const protectedObjects = autoProtagonist
+        ? []
+        : [...playerObjects, ...unconfirmedObjects()].filter(
+            (object) =>
+              !(isReceipt && sameObject(object, receives)),
+          );
       const uses = trimFact(thought.uses ?? "");
       const explicitConflict =
         (uses !== "" &&
@@ -605,9 +614,26 @@ export function resolveBeat(
     seededChanges.length === 0
       ? player
       : { ...player, changes: [...player.changes, ...seededChanges] };
+  // 托管续写里主角的动作来自人物阶段，不是导演从玩家原文抽出的变化。
+  // 把她这一拍结束时的可见状态写进玩家位置，下一拍和道具归属都从同一份
+  // 已结算事实接着走；origin 明确标成 AI，执笔不会把它当成玩家原文。
+  const autoThought = protagonist === null ? undefined : resolved[protagonist.id];
+  const withAutoPlayer =
+    input.auto === true && autoThought?.origin === "ai"
+      ? (() => {
+          const where = stripQuotes(autoThought.memory.whereabouts).trim();
+          const acted = stripQuotes(autoThought.action ?? "").trim();
+          const position = where !== "" ? where : acted;
+          return {
+            ...effectivePlayer,
+            ...(position === "" ? {} : { position }),
+            origin: "ai" as const,
+          };
+        })()
+      : effectivePlayer;
   return {
     moved,
-    player: effectivePlayer,
+    player: withAutoPlayer,
     thoughts: resolved,
     dropped,
     handoffs,

@@ -579,7 +579,7 @@ export default function SessionPlayer({
   const autoStatus = autoActive
     ? autoInterrupting
       ? "接管中：等这一拍写完，就交回输入。"
-      : "托管中：导演正在续写下一拍。"
+      : "托管中：AI 正在续写下一拍。"
     : autoNotice ??
       (finished ? null : sending ? null : "手动：下一拍由你决定。");
 
@@ -631,7 +631,7 @@ export default function SessionPlayer({
                 ) : null}
                 {scene.auto ? (
                   <p className="mb-4 text-center text-xs tracking-[0.2em] text-muted">
-                    托管续写
+                    托管续写 · 主角由 AI 扮演
                   </p>
                 ) : null}
                 {scene.action ? (
@@ -778,7 +778,7 @@ export default function SessionPlayer({
               <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
                 <button
                   type="button"
-                  aria-label="开始托管：由导演继续写，直到你接管"
+                  aria-label="开始托管：由 AI 继续扮演主角，直到你接管"
                   disabled={sending}
                   onClick={startAuto}
                   className="flex min-h-[44px] items-center justify-center rounded-md border border-line px-4 text-sm text-ink transition-colors hover:bg-surface focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
@@ -863,6 +863,10 @@ export default function SessionPlayer({
                 const thought = latestScene?.thoughts?.[id];
                 const mind = session.ledger.minds[id];
                 const isYou = id === protagonistId;
+                const aiControlled =
+                  isYou &&
+                  latestScene?.auto === true &&
+                  thought?.origin === "ai";
                 const sections: Array<[string, string[]]> = [
                   ["她怎么看主角", mind?.view ?? []],
                   ["她知道、会影响她行动的事", mind?.knows ?? []],
@@ -879,13 +883,15 @@ export default function SessionPlayer({
                       {character.name}
                       {isYou ? (
                         <span className="ml-2 text-xs font-normal text-accent">
-                          你控制的角色
+                          {aiControlled ? "托管中由 AI 扮演" : "你控制的角色"}
                         </span>
                       ) : null}
                     </p>
                     {isYou ? (
                       <p className="mt-2 text-xs leading-relaxed text-muted">
-                        这一拍由你决定；这里不替你想。
+                        {aiControlled
+                          ? "这一拍的动作和台词由 AI 按人物设定完成，已经写在正文里；点击「接管」后，下一拍仍由你决定。"
+                          : "这一拍由你决定；这里不替你想。"}
                       </p>
                     ) : (
                       <>

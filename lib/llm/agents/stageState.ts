@@ -877,6 +877,7 @@ export function buildBeatStage(
       position: facts.position,
       changes: applied,
       handoffs,
+      ...(facts.origin === "ai" ? { origin: "ai" as const } : {}),
     },
   };
 }

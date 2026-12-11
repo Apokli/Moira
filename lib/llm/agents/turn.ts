@@ -108,6 +108,11 @@ function toDirectorInput(input: TurnInputV2): DirectorInput {
     advance: input.advance ?? false,
     auto: input.auto === true,
     direction: effectiveDirection(input),
+    playerAnchor: resolvePlayerAnchor(
+      input.input,
+      input.advance ?? false,
+      input.playerAnchor,
+    ),
   };
 }
 
@@ -217,7 +222,7 @@ export async function generateTurnV2(
     const pendingOffers = pendingOffersFor(input, director);
     const thoughts: Record<string, MindBeat> = {};
     const mindIds = director.present.filter(
-      (id) => id !== protagonist?.id,
+      (id) => input.auto === true || id !== protagonist?.id,
     );
     for (const id of mindIds) {
       const character = input.bible.characters.find((item) => item.id === id);
@@ -239,8 +244,18 @@ export async function generateTurnV2(
         pendingOffers,
         direction: effectiveDirection(input),
         auto: input.auto === true,
+        autoProtagonist: input.auto === true && id === protagonist?.id,
+        playerAnchor: resolvePlayerAnchor(
+          input.input,
+          input.advance ?? false,
+          input.playerAnchor,
+        ),
       };
-      thoughts[id] = buildMockMind(characterInput);
+      const thought = buildMockMind(characterInput);
+      thoughts[id] =
+        characterInput.autoProtagonist === true
+          ? { ...thought, origin: "ai" }
+          : thought;
     }
     const resolution = resolveBeat(input, director, thoughts);
     const writerBundle = buildWriterInput(input, director, resolution);
@@ -291,7 +306,9 @@ export async function generateTurnV2(
 
   const pendingOffers = pendingOffersFor(input, director);
   const mindsStart = Date.now();
-  const mindIds = director.present.filter((id) => id !== protagonist?.id);
+  const mindIds = director.present.filter(
+    (id) => input.auto === true || id !== protagonist?.id,
+  );
   const thoughts: Record<string, MindBeat> = {};
   const settled = await Promise.allSettled(
     mindIds.map(async (id) => {
@@ -299,6 +316,7 @@ export async function generateTurnV2(
       if (character === undefined) {
         throw new Error(`unknown-character:${id}`);
       }
+      const autoProtagonist = input.auto === true && id === protagonist?.id;
       const characterInput: CharacterInput = {
         bible: input.bible,
         ledger: input.ledger,
@@ -313,9 +331,20 @@ export async function generateTurnV2(
         pendingOffers,
         direction: effectiveDirection(input),
         auto: input.auto === true,
+        autoProtagonist,
+        playerAnchor: resolvePlayerAnchor(
+          input.input,
+          input.advance ?? false,
+          input.playerAnchor,
+        ),
       };
       const result = await runCharacterMind(characterInput);
-      return { id, value: result.value, attempts: result.attempts };
+      return {
+        id,
+        autoProtagonist,
+        value: result.value,
+        attempts: result.attempts,
+      };
     }),
   );
 
@@ -325,8 +354,8 @@ export async function generateTurnV2(
       continue;
     }
     if (outcome.status === "fulfilled") {
-      const { value, attempts: used } = outcome.value;
-      thoughts[id] = value;
+      const { value, attempts: used, autoProtagonist } = outcome.value;
+      thoughts[id] = autoProtagonist ? { ...value, origin: "ai" } : value;
       attempts += used;
       continue;
     }

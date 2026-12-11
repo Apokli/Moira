@@ -127,7 +127,7 @@ export function buildMockWriter(input: WriterInput): WriterOutput {
       scene.some((paragraph) => paragraph.includes("托管续写")),
     ).length + 1;
   const reactions = input.present
-    .filter((id) => id !== protagonist?.id)
+    .filter((id) => input.auto === true || id !== protagonist?.id)
     .map((id) => {
       const thought = input.thoughts[id];
       if (thought === undefined) {
@@ -145,7 +145,7 @@ export function buildMockWriter(input: WriterInput): WriterOutput {
       input.advance
         ? `${protagonistName}跟着场面换到了${place}。`
         : input.auto === true
-          ? `托管续写的第 ${autoBeat} 拍仍在${place}，场上的人自己把话接了下去。`
+          ? `托管续写的第 ${autoBeat} 拍仍在${place}，主角和场上的人把话接了下去。`
           : input.input.trim() === ""
             ? `场面在${place}里停了一拍。`
             : `${protagonistName}的话落在${place}里。`,
