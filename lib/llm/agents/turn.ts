@@ -30,6 +30,7 @@ import type {
 } from "@/lib/llm/agents/types";
 import { pickProtagonist } from "@/lib/llm/agents/shared";
 import { pendingOffersFor, resolveBeat } from "@/lib/llm/agents/resolve";
+import { suppressEnding } from "@/lib/story-ending-policy";
 import {
   buildBeatStage,
   type ResolvedBeat,
@@ -211,7 +212,7 @@ export async function generateTurnV2(
     return {
       paragraphs: writer.paragraphs,
       ledger,
-      ending: writer.ending,
+      ending: suppressEnding(writer.ending),
       hint: writer.hint,
       thoughts: resolution.thoughts,
       provider,
@@ -341,7 +342,7 @@ export async function generateTurnV2(
       resolution,
       writerBundle.stage,
     ),
-    ending: writer.ending,
+    ending: suppressEnding(writer.ending),
     hint: writer.hint,
     thoughts: resolution.thoughts,
     provider,

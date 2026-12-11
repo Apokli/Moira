@@ -1,5 +1,9 @@
 import type { ClockItem, LedgerV2 } from "@/lib/session";
 import { parseParagraphs, truncateHint } from "@/lib/session";
+import {
+  STORY_ENDING_ALLOWED,
+  suppressEnding,
+} from "@/lib/story-ending-policy";
 import type { WorldBible } from "@/lib/world";
 import { fetchCompatMessages } from "@/lib/llm/compat";
 import type { ChatMessage } from "@/lib/llm/prompt";
@@ -37,7 +41,9 @@ import {
 export const WRITER_SYSTEM_PROMPT = [
   "你是「执笔」。你只把导演摆好的场面和每个人物自己的反应缝合起来，不自创。只输出 JSON，不要 Markdown 代码块，不要解释。",
   "输出必须严格符合这个结构：",
-  '{"paragraphs":["第一段","第二段"],"hint":"一句态势 + 可选方向","ending":{"reason":"…"}}',
+  ...(STORY_ENDING_ALLOWED
+    ? ['{"paragraphs":["第一段","第二段"],"hint":"一句态势 + 可选方向","ending":{"reason":"…"}}']
+    : ['{"paragraphs":["第一段","第二段"],"hint":"一句态势 + 可选方向","ending":null}']),
   "paragraphs 写 2–5 段，每段 1–400 字，中文；一律第三人称。这一拍短就写两段，不要为了凑段数补环境。",
   "最后一段停在人物的动作、反应或一句话上；不要另起一段只写环境声、挂钟、灯光或「安静下来」来收尾。",
   "hint 只有一个字段，最多 90 字：先写一句主角看不到的态势（从某个人的 mood 或 silent 里取，比如「她此刻正享受着你这份崇拜」），再给两三个可选方向；也可以只写态势。方向可以是看、等、换姿势、继续练或开口，不必是回答问题，也不要催玩家解释。不是正文，不要复述正文。",
@@ -64,7 +70,11 @@ export const WRITER_SYSTEM_PROMPT = [
   "不要替主角提议去某处、答应去某处、安排下一次见面。",
   "人物只做人物输出里写的事；不要写别人的心理。silent / mood / want 是没出声的内心，只用来决定她的停顿、视线和语气，绝不能变成带引号的台词；line 为空时，这一拍她就没有台词，不要替她补一句。",
   "offstage 里的动静可以当背景，但不要让它抢走这一拍。",
-  "只有剧情自然走到结局时才给 ending；否则 ending 给 null。",
+  ...(STORY_ENDING_ALLOWED
+    ? ["只有剧情自然走到结局时才给 ending；否则 ending 给 null。"]
+    : [
+        "故事暂时不允许结束：即使这一拍只是停顿、气氛收束或像结局，也要继续写这一拍的余波和下一拍可以接住的动作；ending 必须给 null，不要给 reason。",
+      ]),
   "不要写未成年性内容、不要写现实政治、不要写真实伤害。",
 ].join("\n");
 
@@ -269,7 +279,8 @@ export function parseWriterOutput(raw: unknown): WriterOutput {
   return {
     paragraphs,
     hint: truncateHint(hintText),
-    ending,
+    // 策略关闭时，模型即使照旧给出 ending 也在这里被压掉。
+    ending: suppressEnding(ending),
   };
 }
 

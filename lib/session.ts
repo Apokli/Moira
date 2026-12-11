@@ -1,3 +1,4 @@
+import { STORY_ENDING_ALLOWED } from "@/lib/story-ending-policy";
 import { parseWorldBible, type WorldBible } from "@/lib/world";
 
 /** 一个回合里人物的当下状态；id 必须指向 bible 里已有的人物。 */
@@ -1164,12 +1165,18 @@ export function parseSession(raw: unknown): GameSession {
     ledger,
     initialLedger,
     scenes,
-    ended: record.ended,
+    // 临时策略：旧存档（含 ended:true）照常通过校验，只在载入时忽略结束标记；
+    // 场景、账本、世界与键名都不变，下一回合正常保存。
+    ended: STORY_ENDING_ALLOWED ? record.ended : false,
     createdAt: asTimestamp(record.createdAt, "createdAt"),
     updatedAt: asTimestamp(record.updatedAt, "updatedAt"),
   };
 
-  if (record.endingReason !== undefined && record.endingReason !== null) {
+  if (
+    STORY_ENDING_ALLOWED &&
+    record.endingReason !== undefined &&
+    record.endingReason !== null
+  ) {
     result.endingReason = readString(record.endingReason, "endingReason", {
       allowEmpty: true,
       max: SESSION_LIMITS.paragraphChars,

@@ -22,6 +22,7 @@ import {
   type GameSession,
   type SessionScene,
 } from "@/lib/session";
+import { suppressEnding } from "@/lib/story-ending-policy";
 
 interface SessionPlayerProps {
   initialSession: GameSession;
@@ -234,10 +235,12 @@ export default function SessionPlayer({
 
       const paragraphs = parseParagraphs(record?.paragraphs);
       const ledger = parseLedgerV2(record?.ledger, session.bible);
-      const endingText =
+      // 临时策略：服务端或旧客户端给出的 ending 都不再关闭故事。
+      const endingText = suppressEnding(
         typeof record?.ending === "string" && record.ending.trim() !== ""
           ? record.ending.trim()
-          : null;
+          : null,
+      );
       const rawHint =
         typeof record?.hint === "string" ? record.hint.trim() : "";
       const hintText = rawHint === "" ? undefined : truncateHint(rawHint);
