@@ -74,6 +74,13 @@ export interface LedgerV2 {
   minds: Record<string, Mind>;
 }
 
+/** 这一拍某个人物自己已经结算的一步；旧会话没有这一项。 */
+export interface BeatStep {
+  action: string;
+  line: string;
+  boundary: boolean;
+}
+
 /** 这一拍某个人物自己的想法；记忆在账本 minds 里。 */
 export interface BeatThought {
   mood: string;
@@ -82,6 +89,8 @@ export interface BeatThought {
   line: string;
   silent: string;
   did: string;
+  /** 这一拍已结算的连续步骤；旧会话和旧输出没有这一项。 */
+  steps?: BeatStep[];
 }
 
 export interface SessionScene {
@@ -904,6 +913,31 @@ function parseThought(raw: unknown, path: string): BeatThought | null {
       silent: field("silent"),
       did: field("did"),
     };
+    const rawSteps = record.steps;
+    if (Array.isArray(rawSteps)) {
+      const steps: BeatStep[] = [];
+      for (const item of rawSteps.slice(0, 4)) {
+        if (typeof item !== "object" || item === null || Array.isArray(item)) {
+          continue;
+        }
+        const step = item as Record<string, unknown>;
+        const action =
+          typeof step.action === "string"
+            ? step.action.trim().slice(0, 300)
+            : "";
+        const line =
+          typeof step.line === "string"
+            ? step.line.trim().slice(0, 300)
+            : "";
+        if (action === "" && line === "") {
+          continue;
+        }
+        steps.push({ action, line, boundary: step.boundary === true });
+      }
+      if (steps.length > 0) {
+        thought.steps = steps;
+      }
+    }
     return thought;
   } catch {
     return null;

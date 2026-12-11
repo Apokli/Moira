@@ -1,4 +1,5 @@
 import type { BeatThought, ClockItem, Mind } from "@/lib/session";
+export type { BeatStep } from "@/lib/session";
 
 export interface Cue {
   id: string;

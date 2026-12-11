@@ -275,7 +275,7 @@ export function objectHeadOf(fact: string): string {
 export interface DroppedBeatAction {
   id: string;
   action: string;
-  reason: "not-visible" | "player-conflict";
+  reason: "not-visible" | "player-conflict" | "pending-boundary";
 }
 
 /**
@@ -352,13 +352,17 @@ export function buildStage(
     }
     const thought = resolution.thoughts[id];
     const where = trimFact(thought?.memory.whereabouts ?? "");
-    const did = trimFact(thought?.did.trim() || thought?.action.trim() || "");
-    let fact = "";
-    if (where !== "" && did !== "" && !where.includes(did) && !did.includes(where)) {
-      fact = `${where}；${did}`;
-    } else {
-      fact = did || where;
-    }
+    const stepActions = (thought?.steps ?? [])
+      .map((step) => trimFact(step.action))
+      .filter((action) => action !== "");
+    const did = trimFact(
+      stepActions.length > 0
+        ? stepActions.join("；")
+        : thought?.did.trim() || thought?.action.trim() || "",
+    );
+    // 有已结算动作时，动作本身就是这一拍看得见的变化；where 只在她没做动作时
+    // 当作结束状态。避免把动作前的姿势和动作后的结果拼成互相矛盾的一条事实。
+    let fact = did !== "" ? did : where;
     if (fact === "" && !moved) {
       fact = factOf(previous, `${character.name}：`) ?? "";
     }

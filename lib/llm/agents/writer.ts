@@ -32,17 +32,20 @@ export const WRITER_SYSTEM_PROMPT = [
   "最后一段停在人物的动作、反应或一句话上；不要另起一段只写环境声、挂钟、灯光或「安静下来」来收尾。",
   "hint 只有一个字段，最多 90 字：先写一句主角看不到的态势（从某个人的 mood 或 silent 里取，比如「她此刻正享受着你这份崇拜」），再给两三个可选方向；也可以只写态势。方向可以是看、等、换姿势、继续练或开口，不必是回答问题，也不要催玩家解释。不是正文，不要复述正文。",
   "不许新增任何人的动机：每个人做什么、说什么，只能用人物输出里已经给出的 action / line / silent / did；没给动作就写她没动，不要替她造一个动作。",
+  "want 是她想要、但这一拍还没做的，不能写成动作；steps 为空且 action 为空时，她这一拍就没有新的动作。silent 只决定语气和停顿，不能补成动作或台词。",
   "不替主角加动作、台词、承诺、决定、道具。玩家这一句是主角这一拍唯一做过的事；玩家写的「我」就是主角，第三人称用名字或代词，但除了这一句已经写出的内容，不给主角加第二句话、第二个动作、任何道具。你只写这一句带来的直接身体后果（被挡住、被按住、后退、抬头），以及别人和环境的反应；不要写主角主动的抬手、转身、抬眼、垂手、攥拳、蜷手指这类新动作。玩家没说要走，就不要让他离场；玩家没答应，就不要替他答应；玩家没拿的东西，不要塞到他手里。",
   "从【上一拍结束时的可见状态】接着写：玩家上一拍已经起身、离开长凳、把哑铃放回架，这一拍就仍在他最后所在的位置，不许又躺回长凳；已经放回架上的器械，不许无动作地出现在谁手里。",
   "玩家这一句只有对白时，主角不移动、不换姿势、不碰道具；只写他说话带来的反应。玩家说的话已经显示在输入里，正文不要再用引号照抄一遍，直接写这句话带来的反应。",
   "道具易手只能来自玩家这一句或人物输出里的 action / did；没有写拿、递、放，就保持上一拍的位置。",
   "每个人物的 action 是这一拍已经做完的事，不要写成准备做；也不要让她把上一拍已经做完的动作换个说法再做一遍。",
   "人物给了 line 就把这句话原样放进正文，用「」括起来（可以加「她说」）；line 为空时不要给人物加引号台词，只写动作或沉默。不要只写「她问了一句」「她把话递过来」却不写内容。",
+  "这一拍在场人物都没有 line 时，正文里一个「」台词都不要出现；silent / mood / want 里的心声也不能改成引号。",
   "不要每拍都用追问收尾，也不要让两个人物同时向玩家要答案；问题可以偶尔出现，同一拍最多一个人问。玩家连续两拍都在夸时，不要让他再被要求上凳、再试一次或解释；第二拍可以只停在受用、沉默或换个动作上。",
   "先把对面这一拍的反应走完：该看的看、该沉默的沉默、该换姿势的换姿势，不要每个人都说完一句就停下来等玩家；只有场上确实把话或动作递到玩家手里时，才让这一拍停住。",
   "环境细节不要重复最近几场已经写过的（吹风机、拖把、水声、顶灯电流、器械声、远处人声）；这几场已经用过同一件东西，这一拍就不要再写它，宁可整拍不写环境。需要环境时只挑一个新的具体细节，最多一句。",
   "不要整句、整段复述最近几场的叙述；真正的回扣最多一句短语。",
   "action / line 是这一拍已经结算过的公开结果：都要写出来，不要再删，也不要改写成别的动作或替她另加一句。silent / mood 只决定她的停顿、视线和语气。",
+  "人物给了 steps 就按顺序把其中每一步已结算的动作/台词走完，不要只写第一步，也不要替她补 steps 之外的步骤。走完她自己的连续反应后，在自然可以插入的地方停住：可以是她做完一个动作、一个停顿或一句短话，不必强迫她当场等玩家回答。",
   "不复读玩家原话，也不要用这些变体：「这两个字」「这个词」「把这一个词」「一个字一个字地」「她把这句话重复了一遍」「她复述道」。直接写人物的回应。",
   "不复述 memory：不要在正文里写「她记得……」「她心里有一条……」；记忆只影响语气和选择，不直接抄进正文。",
   "地点和时间只用导演给的 place / time；不要自己换场、换时间，也不要写「过了一会儿」「几天后」这种概述。",
@@ -83,10 +86,29 @@ function thoughtLines(
     lines.push(`- ${nameOf(bible, id)}（id：${id}）${tag}`);
     lines.push(`  mood：${value(thought.mood)}`);
     lines.push(`  want：${value(thought.want)}`);
-    lines.push(`  action：${value(thought.action)}`);
-    lines.push(`  line：${value(thought.line)}`);
+    const steps = thought.steps ?? [];
+    if (steps.length > 0) {
+      lines.push("  steps（这一拍已结算的顺序，只写这些）：");
+      steps.forEach((step, index) => {
+        lines.push(
+          `    ${index + 1}. action：${value(step.action)}；line：${value(step.line)}`,
+        );
+      });
+    } else {
+      lines.push(`  action：${value(thought.action)}`);
+      lines.push(`  line：${value(thought.line)}`);
+      lines.push(`  did：${value(thought.did)}`);
+      if (
+        thought.action.trim() === "" &&
+        thought.line.trim() === "" &&
+        thought.did.trim() === ""
+      ) {
+        lines.push(
+          "  （这一拍没有已结算的动作或台词：只写她的停顿、视线或沉默，不要替她做 want 里的动作，也不要补台词。）",
+        );
+      }
+    }
     lines.push(`  silent：${value(thought.silent)}`);
-    lines.push(`  did：${value(thought.did)}`);
   }
   return lines.length === 0 ? EMPTY : lines.join("\n");
 }
@@ -298,6 +320,18 @@ const MISSING_LINE_RETRY =
 const INVENTED_LINE_RETRY =
   "正文里出现了人物 line 之外的引号台词（或全员 line 为空时仍有引号台词）。删掉这些台词，只保留 line 里的话；silent 和 mood 不能变成台词。";
 
+/** 这一拍真正说出口的句子；有已结算 steps 时以 steps 为准。 */
+function spokenLines(thought: MindBeat | undefined): string[] {
+  const stepLines = (thought?.steps ?? [])
+    .map((step) => step.line.trim())
+    .filter((line) => line !== "");
+  if (stepLines.length > 0) {
+    return stepLines;
+  }
+  const line = thought?.line.trim() ?? "";
+  return line === "" ? [] : [line];
+}
+
 /** 人物给了 line，正文就必须出现这句话；只写「她问了一句」不算。 */
 export function findMissingLine(
   paragraphs: string[],
@@ -306,13 +340,11 @@ export function findMissingLine(
 ): string | null {
   const text = normalizeForCompare(paragraphs.join(""));
   for (const id of present) {
-    const line = thoughts[id]?.line.trim() ?? "";
-    if (line === "") {
-      continue;
-    }
-    const normalized = normalizeForCompare(line);
-    if (normalized.length >= 3 && !text.includes(normalized)) {
-      return line;
+    for (const line of spokenLines(thoughts[id])) {
+      const normalized = normalizeForCompare(line);
+      if (normalized.length >= 3 && !text.includes(normalized)) {
+        return line;
+      }
     }
   }
   return null;
@@ -332,8 +364,7 @@ export function findInventedLine(
   present: string[],
 ): string | null {
   const lines = present
-    .map((id) => thoughts[id]?.line.trim() ?? "")
-    .filter((line) => line !== "")
+    .flatMap((id) => spokenLines(thoughts[id]))
     .map((line) => normalizeForCompare(line));
   const hasLine = lines.length > 0;
 
@@ -466,6 +497,24 @@ export function fallbackWriter(input: WriterInput): WriterOutput {
       continue;
     }
     const name = nameOf(input.bible, id);
+    const steps = thought.steps ?? [];
+    if (steps.length > 0) {
+      for (const step of steps) {
+        const action = step.action.trim();
+        const rawLine = step.line.trim();
+        const line =
+          rawLine !== "" &&
+          findEchoKind(input.input, [`「${rawLine}」`], input.bible) === null
+            ? rawLine
+            : "";
+        if (action !== "" || line !== "") {
+          reactions.push(
+            `${name}${action === "" ? "" : action}${line === "" ? "" : `「${line}」`}`,
+          );
+        }
+      }
+      continue;
+    }
     const action = thought.action.trim();
     const rawLine = thought.line.trim();
     // 兜底正文也不能复读玩家原话；命中的台词直接丢掉，只留动作。

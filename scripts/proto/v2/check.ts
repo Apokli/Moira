@@ -11,6 +11,7 @@ import {
 } from "../../../lib/llm/agents/turn";
 import {
   buildWriterMessages,
+  fallbackWriter,
   findInventedLine,
   findMissingLine,
   WRITER_SYSTEM_PROMPT,
@@ -325,6 +326,88 @@ async function main(): Promise<void> {
     }
   }
 
+  // steps 是可选数组：一步、多步都读回；坏一版（超步数、未知键、boundary 非布尔）要重试。
+  const stepOutput = parseCharacterOutput(
+    {
+      mood: "有点意外",
+      want: "看他反应",
+      action: "",
+      line: "",
+      silent: "",
+      did: "",
+      steps: [
+        { action: "把杠铃放回架", line: "", boundary: false },
+        { action: "", line: "你看着。", boundary: false },
+      ],
+      memory: goodMemory,
+    },
+    character,
+  );
+  if (
+    stepOutput.steps?.length !== 2 ||
+    stepOutput.steps[0]?.action !== "把杠铃放回架" ||
+    stepOutput.steps[1]?.line !== "你看着。" ||
+    stepOutput.steps[1]?.boundary !== false
+  ) {
+    fail("人物输出的 steps 没有按顺序读回");
+  }
+  const noStepOutput = parseCharacterOutput(
+    {
+      mood: "有点意外",
+      want: "看他反应",
+      action: "",
+      line: "",
+      silent: "",
+      did: "",
+      memory: goodMemory,
+    },
+    character,
+  );
+  if (noStepOutput.steps?.length !== 0) {
+    fail("旧人物输出没有 steps 时没有按空数组读");
+  }
+  const badSteps = [
+    {
+      label: "超过步数",
+      steps: Array.from({ length: 5 }, () => ({
+        action: "",
+        line: "嗯。",
+        boundary: false,
+      })),
+    },
+    {
+      label: "步骤未知键",
+      steps: [{ action: "", line: "嗯。", boundary: false, note: "x" }],
+    },
+    {
+      label: "boundary 非布尔",
+      steps: [{ action: "", line: "嗯。", boundary: "是" }],
+    },
+  ];
+  for (const item of badSteps) {
+    let threw = false;
+    try {
+      parseCharacterOutput(
+        {
+          mood: "有点意外",
+          want: "看他反应",
+          action: "",
+          line: "",
+          silent: "",
+          did: "",
+          steps: item.steps,
+          memory: goodMemory,
+        },
+        character,
+      );
+    } catch {
+      threw = true;
+    }
+    if (!threw) {
+      fail(`人物 steps 校验漏掉了：${item.label}`);
+    }
+  }
+
   // 玩家只说话时沿用上一拍的位置；写了新动作才更新。
   const stageLedger = cloneLedgerV2(emptyLedgerV2());
   stageLedger.present = ["p1", "n1"];
@@ -498,6 +581,9 @@ async function main(): Promise<void> {
   ) {
     fail("被结算掉的人物动作仍留给了执笔");
   }
+  if (conflict.thoughts["n1"]?.memory.whereabouts !== "把杠铃放回架") {
+    fail("整步被否掉时 whereabouts 没有退回上一拍的可见位置");
+  }
   const conflictStage = buildStage(
     { bible, ledger: stageLedger, input: conflictInput },
     stageDirector,
@@ -521,6 +607,363 @@ async function main(): Promise<void> {
   );
   if (!keptAction.some((entry) => entry.includes("往左推"))) {
     fail("没有冲突的人物动作没有进 stage");
+  }
+
+  // 一串有先后的已结算步骤：按顺序全部交给执笔和 stage，不重排、不丢步。
+  const sequenceSteps = [
+    { action: "把杠铃从架上取下", line: "", boundary: false },
+    { action: "退后半步", line: "", boundary: false },
+    { action: "", line: "你就站那儿看。", boundary: false },
+  ];
+  const sequenceThoughts: Record<string, MindBeat> = {
+    n1: {
+      ...stageThoughts["n1"]!,
+      steps: sequenceSteps,
+      memory: {
+        ...stageThoughts["n1"]!.memory,
+        whereabouts: "站在杠铃架前",
+      },
+    },
+  };
+  const sequenceInput = "我站开一点，只看着她。";
+  const sequence = resolveOf(
+    sequenceInput,
+    stageLedger,
+    stageDirector,
+    sequenceThoughts,
+  );
+  if (sequence.thoughts["n1"]?.steps?.length !== 3) {
+    fail("已结算的连续步骤没有全部保留");
+  }
+  if (
+    sequence.thoughts["n1"]?.action !== "把杠铃从架上取下；退后半步" ||
+    sequence.thoughts["n1"]?.line !== "你就站那儿看。"
+  ) {
+    fail("连续步骤的 action / line 没有按顺序合并");
+  }
+  if (sequence.dropped.length !== 0) {
+    fail("没有边界的连续步骤被结算掉了");
+  }
+  const sequenceStage = buildStage(
+    { bible, ledger: stageLedger, input: sequenceInput },
+    stageDirector,
+    sequence,
+  );
+  if (
+    !sequenceStage.some(
+      (entry) => entry.includes("把杠铃从架上取下") && entry.includes("退后半步"),
+    )
+  ) {
+    fail("连续步骤的可见动作没有全部进 stage");
+  }
+  // 动作已经做完时，不再把动作前的旧姿势拼进同一条 stage 事实。
+  const staleWhereStage = buildStage(
+    { bible, ledger: stageLedger, input: sequenceInput },
+    stageDirector,
+    resolveOf(sequenceInput, stageLedger, stageDirector, {
+      n1: {
+        ...stageThoughts["n1"]!,
+        action: "坐起来，把杠铃挂回架上",
+        did: "坐起来，把杠铃挂回架上",
+        memory: {
+          ...stageThoughts["n1"]!.memory,
+          whereabouts: "躺在卧推凳上，杠铃悬在胸前",
+        },
+      },
+    }),
+  );
+  if (
+    staleWhereStage.some((entry) => entry.includes("躺在卧推凳上")) ||
+    !staleWhereStage.some((entry) => entry.includes("坐起来"))
+  ) {
+    fail("stage 把动作前的旧姿势和已结算动作拼在了同一条事实里");
+  }
+  const sequenceWriter = buildWriterMessages({
+    bible,
+    ledger: stageLedger,
+    recent: [],
+    input: sequenceInput,
+    advance: false,
+    director: stageDirector,
+    thoughts: sequence.thoughts,
+    present: ["p1", "n1"],
+  })[1]?.content;
+  if (typeof sequenceWriter !== "string") {
+    fail("连续步骤的执笔上下文不是字符串");
+  }
+  const firstStepIndex = sequenceWriter.indexOf("把杠铃从架上取下");
+  const secondStepIndex = sequenceWriter.indexOf("退后半步");
+  const spokenStepIndex = sequenceWriter.indexOf("你就站那儿看。");
+  if (
+    firstStepIndex < 0 ||
+    secondStepIndex < firstStepIndex ||
+    spokenStepIndex < secondStepIndex
+  ) {
+    fail("执笔上下文没有按顺序列出连续步骤");
+  }
+
+  // 需要玩家先接/先答的那一步是边界：它本身和后面的推测步骤都不进正文与 state。
+  const boundarySteps = [
+    { action: "把杠铃从架上取下", line: "", boundary: false },
+    { action: "把杠铃递过去", line: "你接一下。", boundary: true },
+    { action: "把杠铃举到头顶", line: "", boundary: false },
+  ];
+  const boundaryThoughts: Record<string, MindBeat> = {
+    n1: {
+      ...stageThoughts["n1"]!,
+      steps: boundarySteps,
+      memory: {
+        ...stageThoughts["n1"]!.memory,
+        whereabouts: "把杠铃从架上取下，站在架前",
+      },
+    },
+  };
+  const boundary = resolveOf(
+    sequenceInput,
+    stageLedger,
+    stageDirector,
+    boundaryThoughts,
+  );
+  if (boundary.dropped[0]?.reason !== "pending-boundary") {
+    fail("需要玩家先接的步骤没有被标成边界");
+  }
+  if (
+    boundary.thoughts["n1"]?.steps?.length !== 1 ||
+    boundary.thoughts["n1"]?.action !== "把杠铃从架上取下"
+  ) {
+    fail("边界之前的已结算步骤没有保留");
+  }
+  if (
+    boundary.thoughts["n1"]?.line !== "" ||
+    JSON.stringify(boundary.thoughts["n1"]).includes("递过去") ||
+    JSON.stringify(boundary.thoughts["n1"]).includes("举到头顶")
+  ) {
+    fail("边界步骤或它后面的推测步骤仍留给了执笔");
+  }
+  if (
+    boundary.thoughts["n1"]?.memory.whereabouts !==
+    "把杠铃从架上取下，站在架前"
+  ) {
+    fail("边界之前已有结算动作时，whereabouts 没有保留她的结束位置");
+  }
+  const boundaryStage = buildStage(
+    { bible, ledger: stageLedger, input: sequenceInput },
+    stageDirector,
+    boundary,
+  );
+  if (
+    boundaryStage.some(
+      (entry) => entry.includes("递过去") || entry.includes("举到头顶"),
+    )
+  ) {
+    fail("边界步骤或推测步骤仍进了 stage");
+  }
+  if (!boundaryStage.some((entry) => entry.includes("把杠铃从架上取下"))) {
+    fail("边界之前的可见动作没有进 stage");
+  }
+  const boundaryWriter = buildWriterMessages({
+    bible,
+    ledger: stageLedger,
+    recent: [],
+    input: sequenceInput,
+    advance: false,
+    director: stageDirector,
+    thoughts: boundary.thoughts,
+    present: ["p1", "n1"],
+  })[1]?.content;
+  if (typeof boundaryWriter !== "string") {
+    fail("边界结算的执笔上下文不是字符串");
+  }
+  if (
+    boundaryWriter.includes("你接一下") ||
+    boundaryWriter.includes("递过去") ||
+    boundaryWriter.includes("举到头顶")
+  ) {
+    fail("边界步骤或推测步骤仍出现在执笔上下文里");
+  }
+
+  // 空结算的一拍：执笔上下文要明确说没有新动作/台词，不能用 want 补出来。
+  const emptyBeatWriter = buildWriterMessages({
+    bible,
+    ledger: stageLedger,
+    recent: [],
+    input: sequenceInput,
+    advance: false,
+    director: stageDirector,
+    thoughts: {
+      n1: {
+        ...stageThoughts["n1"]!,
+        want: "让他过来护杠",
+        memory: {
+          ...stageThoughts["n1"]!.memory,
+          whereabouts: "站在杠铃架旁",
+        },
+      },
+    },
+    present: ["p1", "n1"],
+  })[1]?.content;
+  if (
+    typeof emptyBeatWriter !== "string" ||
+    !emptyBeatWriter.includes("没有已结算的动作或台词")
+  ) {
+    fail("空结算的一拍没有告诉执笔不要补动作或台词");
+  }
+
+  // 第一步就是边界：这一拍什么也没做成，保留上一拍的可见状态，也不要求台词。
+  const firstBoundaryThoughts: Record<string, MindBeat> = {
+    n1: {
+      ...stageThoughts["n1"]!,
+      steps: [{ action: "", line: "你先把护腕递给我。", boundary: true }],
+      memory: {
+        ...stageThoughts["n1"]!.memory,
+        whereabouts: "护腕还在玩家手里",
+      },
+    },
+  };
+  const firstBoundary = resolveOf(
+    sequenceInput,
+    stageLedger,
+    stageDirector,
+    firstBoundaryThoughts,
+  );
+  if (
+    firstBoundary.thoughts["n1"]?.action !== "" ||
+    firstBoundary.thoughts["n1"]?.line !== "" ||
+    firstBoundary.thoughts["n1"]?.steps?.length !== 0
+  ) {
+    fail("第一步是边界时仍把动作或台词交了出去");
+  }
+  const firstBoundaryStage = buildStage(
+    { bible, ledger: stageLedger, input: sequenceInput },
+    stageDirector,
+    firstBoundary,
+  );
+  if (
+    !firstBoundaryStage.some((entry) =>
+      entry.includes("把杠铃放回架"),
+    ) ||
+    firstBoundaryStage.some((entry) => entry.includes("护腕"))
+  ) {
+    fail("第一步是边界时没有保留上一拍的人物可见状态");
+  }
+  if (
+    findMissingLine(
+      ["张鹤天站着没动。"],
+      firstBoundary.thoughts,
+      ["n1"],
+    ) !== null
+  ) {
+    fail("边界台词被当成了这一拍已经说出口的话");
+  }
+  const boundaryFallback = fallbackWriter({
+    bible,
+    ledger: stageLedger,
+    recent: [],
+    input: sequenceInput,
+    advance: false,
+    director: stageDirector,
+    thoughts: firstBoundary.thoughts,
+    present: ["p1", "n1"],
+  });
+  if (JSON.stringify(boundaryFallback).includes("护腕")) {
+    fail("兜底正文把边界步骤提前写了出来");
+  }
+
+  // 单独一步也成立；一串里撞上玩家已动的同一件东西时，从这一步起停住。
+  const oneStep = resolveOf(
+    sequenceInput,
+    stageLedger,
+    stageDirector,
+    {
+      n1: {
+        ...stageThoughts["n1"]!,
+        steps: [{ action: "把手收回来", line: "", boundary: false }],
+      },
+    },
+  );
+  if (
+    oneStep.thoughts["n1"]?.steps?.length !== 1 ||
+    oneStep.thoughts["n1"]?.action !== "把手收回来"
+  ) {
+    fail("单独一步没有被当成合法序列");
+  }
+  const conflictSteps = [
+    { action: "退后半步", line: "", boundary: false },
+    { action: "把杠铃往左推一点", line: "", boundary: false },
+    { action: "把手收回来", line: "", boundary: false },
+  ];
+  const conflictSequence = resolveOf(
+    "我把杠铃放回架上。",
+    stageLedger,
+    stageDirector,
+    {
+      n1: {
+        ...stageThoughts["n1"]!,
+        steps: conflictSteps,
+      },
+    },
+  );
+  if (conflictSequence.dropped[0]?.reason !== "player-conflict") {
+    fail("序列里撞上玩家物品的步骤没有被结算掉");
+  }
+  if (
+    conflictSequence.thoughts["n1"]?.steps?.length !== 1 ||
+    conflictSequence.thoughts["n1"]?.action !== "退后半步"
+  ) {
+    fail("序列冲突前的已结算步骤没有保留，或冲突步骤之后的推测步骤漏了出来");
+  }
+  const conflictSequenceStage = buildStage(
+    { bible, ledger: stageLedger, input: "我把杠铃放回架上。" },
+    stageDirector,
+    conflictSequence,
+  );
+  if (
+    conflictSequenceStage.some(
+      (entry) => entry.includes("往左推") || entry.includes("把手收回来"),
+    )
+  ) {
+    fail("序列冲突步骤或它后面的推测步骤仍进了 stage");
+  }
+
+  // 只有台词的一步不改变位置，但这句话仍是人物已经说出口的 line。
+  const lineOnly = resolveOf(
+    sequenceInput,
+    stageLedger,
+    stageDirector,
+    {
+      n1: {
+        ...stageThoughts["n1"]!,
+        steps: [{ action: "", line: "先别动。", boundary: false }],
+      },
+    },
+  );
+  if (
+    lineOnly.thoughts["n1"]?.steps?.length !== 1 ||
+    lineOnly.thoughts["n1"]?.action !== "" ||
+    lineOnly.thoughts["n1"]?.line !== "先别动。"
+  ) {
+    fail("纯台词一步没有按原样保留");
+  }
+  const lineOnlyStep = lineOnly.thoughts["n1"]?.steps?.[0];
+  if (lineOnlyStep === undefined || lineOnlyStep.line !== "先别动。") {
+    fail("纯台词一步的 steps 没有保留台词");
+  }
+  if (
+    findMissingLine(["张鹤天站着没动。"], lineOnly.thoughts, ["n1"]) !==
+    "先别动。"
+  ) {
+    fail("纯台词一步没有要求正文写出这句话");
+  }
+  const lineOnlyStage = buildStage(
+    { bible, ledger: stageLedger, input: sequenceInput },
+    stageDirector,
+    lineOnly,
+  );
+  if (
+    !lineOnlyStage.some((entry) => entry.includes("站在长凳旁")) ||
+    lineOnlyStage.some((entry) => entry.includes("先别动"))
+  ) {
+    fail("纯台词一步没有沿用上一拍的人物可见状态");
   }
 
   // 对白-only 的一拍没有新状态时，沿用上一拍已经看见的人物状态。
@@ -694,6 +1137,23 @@ async function main(): Promise<void> {
   if (!WRITER_SYSTEM_PROMPT.includes("line 为空时")) {
     fail("执笔提示没有写清 line 为空时不要补台词");
   }
+  if (
+    !CHARACTER_SYSTEM_PROMPT.includes("boundary 这一步本身还没发生") ||
+    !CHARACTER_SYSTEM_PROMPT.includes("玩家只是看着、没说话") ||
+    !CHARACTER_SYSTEM_PROMPT.includes("不能只写 silent") ||
+    !CHARACTER_SYSTEM_PROMPT.includes("同一个等待不要连着两拍原样重复")
+  ) {
+    fail("人物提示没有写清边界步骤、安静输入或直接请求的边界");
+  }
+  if (!WRITER_SYSTEM_PROMPT.includes("人物给了 steps")) {
+    fail("执笔提示没有要求按顺序走完已结算的 steps");
+  }
+  if (!WRITER_SYSTEM_PROMPT.includes("一个「」台词都不要出现")) {
+    fail("执笔提示没有写清全员没台词时不要补引号台词");
+  }
+  if (!WRITER_SYSTEM_PROMPT.includes("want 是她想要、但这一拍还没做的")) {
+    fail("执笔提示没有写清 want 不能补成动作");
+  }
   const emptyLineThoughts: Record<string, MindBeat> = {
     n1: { ...stageThoughts["n1"]!, line: "" },
   };
@@ -742,6 +1202,48 @@ async function main(): Promise<void> {
   ) {
     fail("人物 line 之外多出来的长台词没有被认出");
   }
+  // 没说出口的心声不能变成正文里的新台词；人物有正常 line 时也一样要拦。
+  if (
+    findInventedLine(
+      ["张鹤天站着没动，「我其实不想让你看见。」"],
+      lineThoughts,
+      ["n1"],
+    ) === null
+  ) {
+    fail("有正常 line 时，心声变成的额外台词没有被认出");
+  }
+  if (
+    findInventedLine(
+      ["张鹤天站着没动，「我其实不想让你看见。」"],
+      emptyLineThoughts,
+      ["n1"],
+    ) === null
+  ) {
+    fail("line 为空时，心声变成的台词没有被认出");
+  }
+  // 有已结算 steps 时，正文只认 steps 里的台词，不认旧 line 或额外心声。
+  const stepLineThoughts: Record<string, MindBeat> = {
+    n1: {
+      ...stageThoughts["n1"]!,
+      line: "",
+      steps: [{ action: "", line: "先别动。", boundary: false }],
+    },
+  };
+  if (
+    findMissingLine(["张鹤天站着没动。"], stepLineThoughts, ["n1"]) !==
+    "先别动。"
+  ) {
+    fail("steps 里的台词被漏掉时没有认出");
+  }
+  if (
+    findInventedLine(
+      ["张鹤天站着没动。「我其实不想让你看见。」"],
+      stepLineThoughts,
+      ["n1"],
+    ) === null
+  ) {
+    fail("steps 之外的心声台词没有被认出");
+  }
   if (
     findInventedLine(["张鹤天站着没动，“看着”。"], lineThoughts, ["n1"]) !==
     null
@@ -764,6 +1266,71 @@ async function main(): Promise<void> {
   );
   if (longStage.stage[0]?.length !== 90 || longStage.stage.length !== 2) {
     fail("stage 没有按上限裁剪或去重");
+  }
+
+  // 结算后的 steps 跟着场景一起存回；旧场景没有 steps 也照旧读。
+  const stepSession = parseSession({
+    version: 2,
+    bible,
+    ledger,
+    initialLedger: cloneLedgerV2(opening.ledger),
+    scenes: [
+      {
+        id: "opening",
+        paragraphs: ["开场。"],
+        ledger: cloneLedgerV2(ledger),
+        thoughts: {
+          n1: {
+            mood: "",
+            want: "",
+            action: "把杠铃放回架；退后半步",
+            line: "你先看。",
+            silent: "",
+            did: "把杠铃放回架；退后半步",
+            steps: [
+              { action: "把杠铃放回架", line: "", boundary: false },
+              { action: "退后半步", line: "", boundary: false },
+              { action: "", line: "你先看。", boundary: false },
+            ],
+          },
+        },
+      },
+    ],
+    ended: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+  if (stepSession.scenes[0]?.thoughts?.n1?.steps?.length !== 3) {
+    fail("场景里的 steps 没有读回");
+  }
+  const legacyThoughtSession = parseSession({
+    version: 2,
+    bible,
+    ledger,
+    initialLedger: cloneLedgerV2(opening.ledger),
+    scenes: [
+      {
+        id: "opening",
+        paragraphs: ["开场。"],
+        ledger: cloneLedgerV2(ledger),
+        thoughts: {
+          n1: {
+            mood: "",
+            want: "",
+            action: "",
+            line: "",
+            silent: "",
+            did: "",
+          },
+        },
+      },
+    ],
+    ended: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+  if (legacyThoughtSession.scenes[0]?.thoughts?.n1?.steps !== undefined) {
+    fail("旧场景的想法被塞进了不存在的 steps");
   }
 }
 

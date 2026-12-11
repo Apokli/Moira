@@ -13,15 +13,22 @@ import {
   recentText,
   value,
 } from "@/lib/llm/agents/shared";
-import type { MindBeat } from "@/lib/llm/agents/types";
+import type { BeatStep, MindBeat } from "@/lib/llm/agents/types";
 import { SESSION_LIMITS } from "@/lib/session";
 import { runStage } from "@/lib/llm/agents/stage";
 
 export const CHARACTER_SYSTEM_PROMPT = [
   "你只扮演一个人物。你不是导演，也不是执笔；你只写这个人自己这一拍怎么想、怎么反应。只输出 JSON，不要 Markdown 代码块，不要解释。",
   "输出必须严格符合这个结构：",
-  '{"mood":"此刻什么心情（第一人称，一到两句，最多 40 字）","want":"这一拍她想得到什么（一句，具体）","action":"她做了什么（可空字符串）","line":"她说了什么（可空字符串）","silent":"没说出口的（一句）","did":"这一拍造成的可见变化（可空字符串）","memory":{"mood":"最近一拍的处境情绪（一句，≤40 字）","view":["她怎么看主角"],"knows":["她知道、会影响她行动的事（含听谁说的）"],"owes":["她欠谁的 / 谁欠她的"],"state":["她自己的处境"],"wanted":["她下一步想要什么"],"whereabouts":"外人看得见她在哪、在干什么；有东西就写清在谁手里/在哪（一句，≤30 字）"}}',
+  '{"mood":"此刻什么心情（第一人称，一到两句，最多 40 字）","want":"这一拍她想得到什么（一句，具体）","action":"她做了什么（可空字符串）","line":"她说了什么（可空字符串）","silent":"没说出口的（一句）","did":"这一拍造成的可见变化（可空字符串）","steps":[{"action":"这一步做完的动作（可空字符串）","line":"这一步说的话（可空字符串）","boundary":false}],"memory":{"mood":"最近一拍的处境情绪（一句，≤40 字）","view":["她怎么看主角"],"knows":["她知道、会影响她行动的事（含听谁说的）"],"owes":["她欠谁的 / 谁欠她的"],"state":["她自己的处境"],"wanted":["她下一步想要什么"],"whereabouts":"外人看得见她在哪、在干什么；有东西就写清在谁手里/在哪（一句，≤30 字）"}}',
+  "如果她这一拍会顺着自己的反应或目标连做几步，steps 按先后列 1–4 步；每一步 action / line 至少有一个，可以是纯动作、纯台词或两者。只有一步、或没有成串动作时 steps 可以是空数组，仍用 action / line。",
+  "steps 不是任务清单，也不是每拍都要凑步数：一个动作做完就停也可以。到了需要玩家先同意、先动手、先发现或先回答才能继续的那一步，把该步 boundary 写成 true，并且不要列它后面的推测步骤；让玩家在这里插入。boundary 这一步本身还没发生，不要写进 action / did，也不要在 whereabouts 里写成已经做完。",
+  "玩家只是看着、没说话，不等于她必须等他开口：她可以按自己的反应或目标连做几步，再在自然处停住；不要替玩家答应、跟上、接手或决定。这串步骤只发生这一拍内，不是下一拍或以后的安排。",
+  "玩家直接问你、请你示范，或把话递到你手上时，不能只写 silent：至少用 action 或 line 给出一个看得见的回应；要示范就把动作写进 steps / action，不要停在准备。",
+  "同一个等待不要连着两拍原样重复：第二拍可以继续做自己的准备、收拾、换动作，或用一句短话给态度；不要每拍都只写「等他先动」。",
   "line 是她这一拍唯一说出口的话；silent / mood / want 是没出声的内心，只能影响语气、停顿和 hint，绝不能写成带引号的台词。line 为空时，这一拍她就没有台词，不要替她补一句。",
+  "steps 里的 line 同样是说出口的话，每一步的 line 都要能直接放进正文；steps 里的 action 也只写已经做完的。",
+  "memory.whereabouts 写她停在 boundary 之前时实际所在的位置，不要写还没做的步骤。",
   "先有感受，再有动作；动作要从 mood 长出来。心情和动作对不上时，写她掩饰、把话咽回去、只动一下手指，不要写一件和心情无关的事。",
   "每个动作都要有当场理由，理由必须能在最近三场里指出一句；指不出来就不做，改成看他一眼、沉默、只回半句。",
   "别人的话先当话听：夸张、比喻、评价、挑衅是对她这个人的态度，不是行动指令。听到「你力气大得能把门拆了」，她听到的是「他怕我 / 他在捧我 / 他在试探我」，不是「拆门」。",
@@ -37,6 +44,7 @@ export const CHARACTER_SYSTEM_PROMPT = [
   "你从上一拍结束时的可见状态接着演：已经放回架上的器械，不能无动作地回到手里；玩家没写移动，他的位置和姿势也不变。",
   "action 只写这一拍真正做完的动作；打算、起手、准备、还没做成的，写进 silent 或 memory.wanted，不要写进 action，did 也留空。",
   "memory.state / whereabouts 写这一拍结束时的实际状态；已经完成的目标不要留在 wanted 里，wanted 只写下一步还没做的。",
+  "whereabouts 是这一拍结束后的状态，不是这一拍开始时的状态：动作里已经坐起、站起、走开或换到别处，就写换过之后的位置和姿势，不要抄上一拍。",
   "whereabouts 写清她此刻在哪、在做什么，手里有没有东西、器械在谁手里或架上；不要写准备做但还没做的姿势。",
   "玩家已经给出具体夸奖或回答时，先接住那个内容：可以用态度、沉默、动作、换个展示或一句短话；默认不要马上再追问、要求他再答一次。直接问可以偶尔用，但不要接连两拍都用问题收尾。",
   "玩家连续两拍都在夸你时，第二拍不要再把话头推回去让他上凳、再试一次或解释；可以只受着、沉默、换个姿势，或一句短话。",
@@ -142,8 +150,11 @@ const CHARACTER_KEYS = new Set([
   "line",
   "silent",
   "did",
+  "steps",
   "memory",
 ]);
+const STEP_KEYS = new Set(["action", "line", "boundary"]);
+const MAX_STEPS = 4;
 
 function strictList(
   value: unknown,
@@ -213,6 +224,38 @@ function parseMindStrict(raw: unknown, path: string): Mind {
   };
 }
 
+/** steps 是可选的小序列；坏一版就重试，不偷偷截断。 */
+function parseSteps(raw: unknown, path: string): BeatStep[] {
+  if (raw === undefined || raw === null) {
+    return [];
+  }
+  if (!Array.isArray(raw)) {
+    throw new Error(`${path} 必须是数组。`);
+  }
+  if (raw.length > MAX_STEPS) {
+    throw new Error(`${path} 超过 ${MAX_STEPS} 步。`);
+  }
+  const steps: BeatStep[] = [];
+  raw.forEach((item, index) => {
+    const record = asRecord(item, `${path}[${index}]`);
+    for (const key of Object.keys(record)) {
+      if (!STEP_KEYS.has(key)) {
+        throw new Error(`${path}[${index}] 出现未知字段 ${key}。`);
+      }
+    }
+    const boundary = record.boundary;
+    if (boundary !== undefined && typeof boundary !== "boolean") {
+      throw new Error(`${path}[${index}].boundary 必须是布尔值。`);
+    }
+    steps.push({
+      action: asText(record.action, 300),
+      line: asText(record.line, 300),
+      boundary: boundary === true,
+    });
+  });
+  return steps;
+}
+
 export function parseCharacterOutput(
   raw: unknown,
   character: Character,
@@ -235,6 +278,10 @@ export function parseCharacterOutput(
     record.memory,
     `characters.${character.id}.memory`,
   );
+  const steps = parseSteps(
+    record.steps,
+    `characters.${character.id}.steps`,
+  );
 
   return {
     mood,
@@ -243,6 +290,7 @@ export function parseCharacterOutput(
     line: asText(record.line, 300),
     silent: asText(record.silent, 200),
     did: asText(record.did, 200),
+    steps,
     memory,
   };
 }
