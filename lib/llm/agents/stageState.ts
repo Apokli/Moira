@@ -5,6 +5,7 @@ import type {
   MindBeat,
   PlayerChange,
   PlayerFacts,
+  SettledPlayer,
 } from "@/lib/llm/agents/types";
 import { pickProtagonist } from "@/lib/llm/agents/shared";
 
@@ -250,13 +251,14 @@ export function relocation(input: {
 }
 
 /** 新变化按这一句里的先后覆盖旧事实；同一件东西换手时只留最后的位置。 */
-function applyChanges(
+function resolveChanges(
   carried: string[],
   placed: string[],
   changes: PlayerChange[],
-): { carried: string[]; placed: string[] } {
+): { carried: string[]; placed: string[]; applied: PlayerChange[] } {
   const nextCarried = [...carried];
   const nextPlaced = [...placed];
+  const applied: PlayerChange[] = [];
   const put = (list: string[], fact: string): void => {
     const index = list.findIndex((item) => sameObject(item, fact));
     if (index >= 0) {
@@ -289,8 +291,9 @@ function applyChanges(
       removeSame(nextCarried, change.fact);
       put(nextPlaced, change.fact);
     }
+    applied.push(change);
   }
-  return { carried: nextCarried, placed: nextPlaced };
+  return { carried: nextCarried, placed: nextPlaced, applied };
 }
 
 function joinFacts(prefix: string, facts: string[]): string {
@@ -363,12 +366,19 @@ export interface ResolvedBeat {
   dropped: DroppedBeatAction[];
 }
 
+export interface BeatStage {
+  /** 这一拍结束时的可见事实，用于下一拍账本。 */
+  stage: string[];
+  /** 真正落进 stage 的玩家变化；歧义项不在这里。 */
+  player: SettledPlayer;
+}
+
 /**
  * 这一拍结束时的可见事实：玩家最后写明的姿态和道具归属，以及每个人物
  * 这一拍真正做完、观众看得见的变化。只说话时沿用上一拍，不把对白记成动作。
  * 事实来自结算结果，不看最终正文。
  */
-export function buildStage(
+export function buildBeatStage(
   input: {
     bible: WorldBible;
     ledger: LedgerV2;
@@ -377,7 +387,7 @@ export function buildStage(
   },
   director: DirectorOutput,
   resolution: ResolvedBeat,
-): string[] {
+): BeatStage {
   const protagonist = pickProtagonist(input.bible);
   const previous = input.ledger.stage;
   const moved = resolution.moved;
@@ -392,7 +402,7 @@ export function buildStage(
         splitFacts(stripPrefix(item, STAGE_PLAYER_PROP)),
       );
 
-  const props = applyChanges(previousCarried, previousPlaced, facts.changes);
+  const props = resolveChanges(previousCarried, previousPlaced, facts.changes);
 
   const stage: string[] = [];
   const previousPosition = moved
@@ -446,5 +456,21 @@ export function buildStage(
     }
   }
 
-  return stage.slice(0, SESSION_LIMITS.stage);
+  return {
+    stage: stage.slice(0, SESSION_LIMITS.stage),
+    player: { position: facts.position, changes: props.applied },
+  };
+}
+
+export function buildStage(
+  input: {
+    bible: WorldBible;
+    ledger: LedgerV2;
+    input: string;
+    advance?: boolean;
+  },
+  director: DirectorOutput,
+  resolution: ResolvedBeat,
+): string[] {
+  return buildBeatStage(input, director, resolution).stage;
 }

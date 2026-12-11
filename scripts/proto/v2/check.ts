@@ -5,6 +5,7 @@
  */
 import { generateOpening } from "../../../lib/llm/generate";
 import {
+  buildNextLedger,
   buildStage,
   buildWriterInput,
   generateTurnV2,
@@ -18,6 +19,7 @@ import {
   WRITER_SYSTEM_PROMPT,
 } from "../../../lib/llm/agents/writer";
 import {
+  buildCharacterMessages,
   CHARACTER_SYSTEM_PROMPT,
   parseCharacterOutput,
 } from "../../../lib/llm/agents/character";
@@ -912,6 +914,35 @@ async function main(): Promise<void> {
       `泛称哑铃对不上唯一目标时仍改了归属：${JSON.stringify(genericReturn)}`,
     );
   }
+  // 歧义项不进入执笔的已结算块；账本仍沿用同一份 stage。
+  const genericInput = "我把哑铃放回架上。";
+  const genericDirector = playerDirector("", [
+    { kind: "prop", fact: "把哑铃放回架上" },
+  ]);
+  const genericResolution = resolveOf(
+    genericInput,
+    dumbbellLedger,
+    genericDirector,
+  );
+  const genericBundle = buildWriterInput(
+    { bible, ledger: dumbbellLedger, recent: [], input: genericInput },
+    genericDirector,
+    genericResolution,
+  );
+  if (genericBundle.input.player?.changes.length !== 0) {
+    fail("歧义的道具变化仍被执笔当成了已结算变化");
+  }
+  const genericWriterContent =
+    buildWriterMessages(genericBundle.input)[1]?.content;
+  if (
+    typeof genericWriterContent !== "string" ||
+    genericWriterContent.includes("【这一拍玩家已确认的变化（已结算）】")
+  ) {
+    fail("没有落地的玩家变化仍出现在执笔的已结算块里");
+  }
+  if (genericBundle.stage.join("|") !== genericReturn.join("|")) {
+    fail("执笔拿到的账本和歧义处理后的 stage 不一致");
+  }
 
   for (const [keep, drop] of [
     ["12公斤", "30公斤"],
@@ -1000,6 +1031,130 @@ async function main(): Promise<void> {
   ) {
     fail("换场时执笔仍拿到了旧场面的 stage");
   }
+  const moveWriterContent = buildWriterMessages(moveWriter.input)[1]?.content;
+  if (typeof moveWriterContent !== "string") {
+    fail("换场的执笔上下文不是字符串");
+  }
+  if (
+    !moveWriterContent.includes("这一拍结束时的可见状态（已结算）") ||
+    moveWriterContent.includes("上一拍结束时的可见状态（这一拍的起点）")
+  ) {
+    fail("换场后执笔的可见状态标签仍写成了上一拍起点");
+  }
+  if (
+    moveWriter.input.ledger.stage.join("|") !== moveWriter.stage.join("|")
+  ) {
+    fail("换场后执笔看到的不是这一拍结算出的 stage");
+  }
+
+  // 同一场：执笔看到上一拍起点，加上这一拍已结算的玩家变化；账本用同一份结算。
+  const beatInput = "我起身退到旁边，顺手拿起毛巾。";
+  const beatDirector = playerDirector("起身退到旁边", [
+    { kind: "carry", fact: "拿起毛巾" },
+  ]);
+  const beatResolution = resolveOf(beatInput, stageLedger, beatDirector);
+  const beatBundle = buildWriterInput(
+    { bible, ledger: stageLedger, recent: [], input: beatInput },
+    beatDirector,
+    beatResolution,
+  );
+  const beatWriter = buildWriterMessages(beatBundle.input)[1]?.content;
+  if (typeof beatWriter !== "string") {
+    fail("同一场的执笔上下文不是字符串");
+  }
+  if (!beatWriter.includes("这一拍玩家已确认的变化（已结算）")) {
+    fail("执笔看不到这一拍已结算的玩家变化");
+  }
+  if (
+    !beatWriter.includes("玩家位置：起身退到旁边") ||
+    !beatWriter.includes("玩家随身：拿起毛巾")
+  ) {
+    fail("执笔的玩家变化块没有列出这一拍的位置或随身物");
+  }
+  if (!beatWriter.includes("上一拍结束时的可见状态（这一拍的起点）")) {
+    fail("同一场的可见状态标签没有写成上一拍起点");
+  }
+  if (
+    !beatBundle.input.ledger.stage.some(
+      (entry) => entry === "玩家位置：我站在长凳旁",
+    )
+  ) {
+    fail("同一场执笔拿到的不是上一拍起点");
+  }
+  if (
+    !beatBundle.stage.some((entry) => entry === "玩家位置：起身退到旁边") ||
+    !beatBundle.stage.some((entry) => entry === "玩家随身：拿起毛巾")
+  ) {
+    fail("账本没有落下这一拍的玩家变化");
+  }
+  if (
+    beatBundle.input.player?.position !== "起身退到旁边" ||
+    beatBundle.input.player?.changes[0]?.fact !== "拿起毛巾"
+  ) {
+    fail("执笔的玩家变化块和账本结算不一致");
+  }
+
+  // 换场同时有玩家变化：执笔的已结算块、stage 和账本必须一致。
+  const relocatePlayerDirector: DirectorOutput = {
+    ...playerDirector("走进新房间", [
+      { kind: "carry", fact: "拿起外套" },
+    ]),
+    place: "新房间",
+  };
+  const relocatePlayerResolution = resolveOf(
+    "",
+    oldSceneLedger,
+    relocatePlayerDirector,
+    stageThoughts,
+    true,
+  );
+  const relocatePlayerBundle = buildWriterInput(
+    {
+      bible,
+      ledger: oldSceneLedger,
+      recent: [],
+      input: "",
+      advance: true,
+    },
+    relocatePlayerDirector,
+    relocatePlayerResolution,
+  );
+  const relocatePlayerContent =
+    buildWriterMessages(relocatePlayerBundle.input)[1]?.content;
+  if (typeof relocatePlayerContent !== "string") {
+    fail("换场玩家变化的执笔上下文不是字符串");
+  }
+  if (
+    !relocatePlayerContent.includes("玩家位置：走进新房间") ||
+    !relocatePlayerContent.includes("玩家随身：拿起外套")
+  ) {
+    fail("换场的执笔玩家变化块没有列出这一拍的位置或随身物");
+  }
+  if (
+    relocatePlayerBundle.input.player?.position !== "走进新房间" ||
+    relocatePlayerBundle.input.player?.changes[0]?.fact !== "拿起外套"
+  ) {
+    fail("换场执笔的玩家变化块和账本结算不一致");
+  }
+  if (
+    !relocatePlayerBundle.stage.some(
+      (entry) =>
+        entry.startsWith("玩家位置：") && entry.includes("走进新房间"),
+    ) ||
+    !relocatePlayerBundle.stage.some(
+      (entry) =>
+        entry.startsWith("玩家随身：") && entry.includes("拿起外套"),
+    ) ||
+    relocatePlayerBundle.stage.some((entry) => entry.includes("旧房间"))
+  ) {
+    fail("换场账本没有清掉旧场面并落下这一拍的玩家变化");
+  }
+  if (
+    relocatePlayerBundle.input.ledger.stage.join("|") !==
+    relocatePlayerBundle.stage.join("|")
+  ) {
+    fail("换场后执笔的 stage 和账本不一致");
+  }
 
   // 玩家这一句已经动了同一件东西时，人物候选动作在结算阶段就让位：
   // 执笔拿不到它，stage 也不断言它，只保留上一拍已经看见的状态。
@@ -1056,6 +1211,186 @@ async function main(): Promise<void> {
   );
   if (!keptAction.some((entry) => entry.includes("往左推"))) {
     fail("没有冲突的人物动作没有进 stage");
+  }
+
+  // 边界截断或被玩家冲突拦下时，模型预写的 state / knows / owes 不能
+  // 越过已结算步骤成为事实；上一拍的非空事实栏要原样带过去。
+  const priorMind = {
+    mood: "提防着",
+    view: ["他还没表态"],
+    knows: ["他会自己回来"],
+    owes: ["欠主角一次"],
+    state: ["站在长凳旁"],
+    wanted: ["等他先开口"],
+    whereabouts: "站在长凳旁",
+    lastSeen: 0,
+  };
+  const boundaryMindLedger = cloneLedgerV2(stageLedger);
+  boundaryMindLedger.minds = { n1: priorMind };
+  const prospectiveThoughts: Record<string, MindBeat> = {
+    n1: {
+      ...stageThoughts["n1"]!,
+      mood: "心里一紧",
+      steps: [
+        { action: "摊开手掌", line: "", boundary: false },
+        { action: "收下主角交来的钥匙", line: "", boundary: true },
+      ],
+      memory: {
+        mood: "心里一紧",
+        view: ["他居然真给了"],
+        knows: ["主角同意交钥匙"],
+        owes: ["欠主角一把钥匙"],
+        state: ["拿到了主角的钥匙"],
+        wanted: ["把钥匙收好"],
+        whereabouts: "拿着钥匙",
+        lastSeen: 0,
+      },
+    },
+  };
+  const prospectiveInput = "我把钥匙放在他掌心。";
+  const prospective = resolveOf(
+    prospectiveInput,
+    boundaryMindLedger,
+    stageDirector,
+    prospectiveThoughts,
+  );
+  const prospectiveMind = prospective.thoughts["n1"]!.memory;
+  if (prospective.thoughts["n1"]?.action !== "摊开手掌") {
+    fail("边界前已经完成的动作没有保留");
+  }
+  if (
+    prospectiveMind.state.join("|") !== priorMind.state.join("|") ||
+    prospectiveMind.knows.join("|") !== priorMind.knows.join("|") ||
+    prospectiveMind.owes.join("|") !== priorMind.owes.join("|")
+  ) {
+    fail("边界截断后，预写的 state/knows/owes 仍被当成了事实");
+  }
+  if (
+    prospectiveMind.mood !== "心里一紧" ||
+    prospectiveMind.view[0] !== "他居然真给了" ||
+    prospectiveMind.wanted[0] !== "把钥匙收好"
+  ) {
+    fail("边界截断后，私密 mood/view/wanted 没有采用这一拍的新值");
+  }
+  if (prospectiveMind.whereabouts !== "摊开手掌") {
+    fail("边界前已完成动作的 whereabouts 没有保留");
+  }
+  const rejectedFacts = [
+    "拿到了主角的钥匙",
+    "主角同意交钥匙",
+    "欠主角一把钥匙",
+  ];
+  const rejectedStage = buildStage(
+    { bible, ledger: boundaryMindLedger, input: prospectiveInput },
+    stageDirector,
+    prospective,
+  );
+  const persisted = buildNextLedger(
+    {
+      bible,
+      ledger: boundaryMindLedger,
+      recent: [],
+      input: prospectiveInput,
+    },
+    stageDirector,
+    {
+      paragraphs: ["他把手摊开，等着钥匙落下来。"],
+      hint: "他还在等。",
+      ending: null,
+    },
+    prospective,
+    rejectedStage,
+  );
+  const persistedMind = persisted.minds.n1!;
+  for (const fact of rejectedFacts) {
+    if (JSON.stringify(persistedMind).includes(fact)) {
+      fail(`被拒步骤的预写事实仍写进了持久化记忆：${fact}`);
+    }
+  }
+  if (!persistedMind.knows.includes("他会自己回来")) {
+    fail("边界截断后没有保留上一拍的事实栏");
+  }
+  const nextCharacter = buildCharacterMessages({
+    bible,
+    ledger: persisted,
+    recent: [],
+    input: "我收回手。",
+    character: bible.characters[1]!,
+    protagonist: bible.characters[0]!,
+    cue: "",
+    clock: [],
+    place: "",
+    time: "",
+  })[1]?.content;
+  if (typeof nextCharacter !== "string") {
+    fail("下一拍人物输入不是字符串");
+  }
+  for (const fact of rejectedFacts) {
+    if (nextCharacter.includes(fact)) {
+      fail(`下一拍人物输入仍拿得到被拒步骤的预写事实：${fact}`);
+    }
+  }
+  if (!nextCharacter.includes("他会自己回来")) {
+    fail("下一拍人物输入没有保留上一拍的事实栏");
+  }
+  // 干净的整拍：没有边界/冲突时，记忆照旧整份更新。
+  const cleanThoughts: Record<string, MindBeat> = {
+    n1: {
+      ...stageThoughts["n1"]!,
+      steps: [
+        { action: "摊开手掌", line: "", boundary: false },
+        { action: "接过钥匙", line: "", boundary: false },
+      ],
+      memory: {
+        mood: "心里一紧",
+        view: ["他居然真给了"],
+        knows: ["主角同意交钥匙"],
+        owes: ["欠主角一把钥匙"],
+        state: ["拿到了主角的钥匙"],
+        wanted: ["把钥匙收好"],
+        whereabouts: "拿着钥匙",
+        lastSeen: 0,
+      },
+    },
+  };
+  const clean = resolveOf(
+    prospectiveInput,
+    boundaryMindLedger,
+    stageDirector,
+    cleanThoughts,
+  );
+  if (
+    clean.thoughts["n1"]?.memory.state[0] !== "拿到了主角的钥匙" ||
+    clean.thoughts["n1"]?.memory.knows[0] !== "主角同意交钥匙" ||
+    clean.thoughts["n1"]?.memory.owes[0] !== "欠主角一把钥匙"
+  ) {
+    fail("干净的整拍没有整份更新记忆事实栏");
+  }
+  // 旧的单步 action/did 与玩家物品冲突时，同样不能把预写事实留下。
+  const legacyConflict = resolveOf(
+    conflictInput,
+    boundaryMindLedger,
+    playerDirector("", [{ kind: "prop", fact: "把杠铃放回架上" }]),
+    {
+      n1: {
+        ...stageThoughts["n1"]!,
+        action: "把杠铃又往左推了一点",
+        did: "把杠铃又往左推了一点",
+        memory: {
+          ...priorMind,
+          knows: ["他又抢了杠铃"],
+          owes: ["欠主角两把钥匙"],
+          state: ["杠铃又回到手里"],
+        },
+      },
+    },
+  );
+  if (
+    legacyConflict.thoughts["n1"]?.memory.state[0] !== "站在长凳旁" ||
+    legacyConflict.thoughts["n1"]?.memory.knows[0] !== "他会自己回来" ||
+    legacyConflict.thoughts["n1"]?.memory.owes[0] !== "欠主角一次"
+  ) {
+    fail("冲突的旧 action 仍把预写事实留进了记忆");
   }
 
   // 一串有先后的已结算步骤：按顺序全部交给执笔和 stage，不重排、不丢步。
@@ -1637,6 +1972,9 @@ async function main(): Promise<void> {
   }
   if (!WRITER_SYSTEM_PROMPT.includes("want 是她想要、但这一拍还没做的")) {
     fail("执笔提示没有写清 want 不能补成动作");
+  }
+  if (!WRITER_SYSTEM_PROMPT.includes("这一拍玩家已确认的变化")) {
+    fail("执笔提示没有写清要照写已结算的玩家变化");
   }
   const emptyLineThoughts: Record<string, MindBeat> = {
     n1: { ...stageThoughts["n1"]!, line: "" },

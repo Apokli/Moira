@@ -17,7 +17,17 @@ import {
   recentText,
   value,
 } from "@/lib/llm/agents/shared";
-import type { DirectorOutput, MindBeat, WriterOutput } from "@/lib/llm/agents/types";
+import type {
+  DirectorOutput,
+  MindBeat,
+  SettledPlayer,
+  WriterOutput,
+} from "@/lib/llm/agents/types";
+import {
+  STAGE_PLAYER_CARRY,
+  STAGE_PLAYER_POSITION,
+  STAGE_PLAYER_PROP,
+} from "@/lib/llm/agents/stageState";
 import {
   endsWithQuestion,
   findEchoKind,
@@ -34,7 +44,8 @@ export const WRITER_SYSTEM_PROMPT = [
   "不许新增任何人的动机：每个人做什么、说什么，只能用人物输出里已经给出的 action / line / silent / did；没给动作就写她没动，不要替她造一个动作。",
   "want 是她想要、但这一拍还没做的，不能写成动作；steps 为空且 action 为空时，她这一拍就没有新的动作。silent 只决定语气和停顿，不能补成动作或台词。",
   "不替主角加动作、台词、承诺、决定、道具。玩家这一句是主角这一拍唯一做过的事；玩家写的「我」就是主角，第三人称用名字或代词，但除了这一句已经写出的内容，不给主角加第二句话、第二个动作、任何道具。你只写这一句带来的直接身体后果（被挡住、被按住、后退、抬头），以及别人和环境的反应；不要写主角主动的抬手、转身、抬眼、垂手、攥拳、蜷手指这类新动作。玩家没说要走，就不要让他离场；玩家没答应，就不要替他答应；玩家没拿的东西，不要塞到他手里。",
-  "从【上一拍结束时的可见状态】接着写：玩家上一拍已经起身、离开长凳、把哑铃放回架，这一拍就仍在他最后所在的位置，不许又躺回长凳；已经放回架上的器械，不许无动作地出现在谁手里。",
+  "【这一拍玩家已确认的变化（已结算）】是玩家这一句已经落实的姿态、随身物或放置结果；有这一块就照它写，不要漏掉，也不要再给主角加别的动作。",
+  "从【上一拍结束时的可见状态】（同一场）或【这一拍结束时的可见状态】（已换场结算）接着写：玩家上一拍已经起身、离开长凳、把哑铃放回架，这一拍就仍在他最后所在的位置，不许又躺回长凳；已经放回架上的器械，不许无动作地出现在谁手里。",
   "玩家这一句只有对白时，主角不移动、不换姿势、不碰道具；只写他说话带来的反应。玩家说的话已经显示在输入里，正文不要再用引号照抄一遍，直接写这句话带来的反应。",
   "道具易手只能来自玩家这一句或人物输出里的 action / did；没有写拿、递、放，就保持上一拍的位置。",
   "每个人物的 action 是这一拍已经做完的事，不要写成准备做；也不要让她把上一拍已经做完的动作换个说法再做一遍。",
@@ -65,6 +76,32 @@ export interface WriterInput {
   director: DirectorOutput;
   thoughts: Record<string, MindBeat>;
   present: string[];
+  /** 这一拍已经结算的玩家变化；旧调用或没有变化时不给。 */
+  player?: SettledPlayer;
+  /** ledger.stage 是换场后这一拍结算出的状态，而不是上一拍的起点。 */
+  settledStage?: boolean;
+}
+
+/** 这一拍玩家已经确认的变化；歧义或没落地的道具变化不在里面。 */
+function playerBeatLines(player: SettledPlayer | undefined): string {
+  if (player === undefined) {
+    return "";
+  }
+  const lines: string[] = [];
+  const position = player.position.trim();
+  if (position !== "") {
+    lines.push(`- ${STAGE_PLAYER_POSITION}${position}`);
+  }
+  for (const change of player.changes) {
+    const fact = change.fact.trim();
+    if (fact === "") {
+      continue;
+    }
+    const prefix =
+      change.kind === "carry" ? STAGE_PLAYER_CARRY : STAGE_PLAYER_PROP;
+    lines.push(`- ${prefix}${fact}`);
+  }
+  return lines.join("\n");
 }
 
 function thoughtLines(
@@ -115,6 +152,10 @@ function thoughtLines(
 
 export function buildWriterMessages(input: WriterInput): ChatMessage[] {
   const protagonist = pickProtagonist(input.bible);
+  const beat = playerBeatLines(input.player);
+  const stageHeading = input.settledStage
+    ? "【这一拍结束时的可见状态（已结算）】"
+    : "【上一拍结束时的可见状态（这一拍的起点）】";
   return [
     { role: "system", content: WRITER_SYSTEM_PROMPT },
     {
@@ -130,12 +171,15 @@ export function buildWriterMessages(input: WriterInput): ChatMessage[] {
         "",
         "【玩家这一句】",
         playerSection(input.input, input.advance),
+        ...(beat === ""
+          ? []
+          : ["", "【这一拍玩家已确认的变化（已结算）】", beat]),
         "",
         "【导演摆好的 place / time】",
         `place：${value(input.director.place)}`,
         `time：${value(input.director.time)}`,
         "",
-        "【上一拍结束时的可见状态（这一拍的起点）】",
+        stageHeading,
         describeStage(input.ledger.stage),
         "",
         "【导演的 clock】",

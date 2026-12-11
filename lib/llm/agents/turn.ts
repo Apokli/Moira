@@ -24,12 +24,16 @@ import type {
   DirectorOutput,
   MindBeat,
   MindFailure,
+  SettledPlayer,
   TurnTimings,
   WriterOutput,
 } from "@/lib/llm/agents/types";
 import { pickProtagonist } from "@/lib/llm/agents/shared";
 import { resolveBeat } from "@/lib/llm/agents/resolve";
-import { buildStage, type ResolvedBeat } from "@/lib/llm/agents/stageState";
+import {
+  buildBeatStage,
+  type ResolvedBeat,
+} from "@/lib/llm/agents/stageState";
 
 export { buildStage } from "@/lib/llm/agents/stageState";
 export { resolveBeat } from "@/lib/llm/agents/resolve";
@@ -92,7 +96,9 @@ function toWriterInput(
   input: TurnInputV2,
   director: DirectorOutput,
   thoughts: Record<string, MindBeat>,
-  stage?: string[],
+  stage: string[] | undefined,
+  player: SettledPlayer,
+  settledStage: boolean,
 ): WriterInput {
   return {
     bible: input.bible,
@@ -104,6 +110,8 @@ function toWriterInput(
     director,
     thoughts,
     present: director.present,
+    player,
+    settledStage,
   };
 }
 
@@ -112,19 +120,21 @@ export function buildWriterInput(
   director: DirectorOutput,
   resolution: ResolvedBeat,
 ): { input: WriterInput; stage: string[] } {
-  const stage = buildStage(input, director, resolution);
+  const beat = buildBeatStage(input, director, resolution);
   return {
-    stage,
+    stage: beat.stage,
     input: toWriterInput(
       input,
       director,
       resolution.thoughts,
-      resolution.moved ? stage : undefined,
+      resolution.moved ? beat.stage : undefined,
+      beat.player,
+      resolution.moved,
     ),
   };
 }
 
-function buildNextLedger(
+export function buildNextLedger(
   input: TurnInputV2,
   director: DirectorOutput,
   writer: WriterOutput,

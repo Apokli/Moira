@@ -180,13 +180,29 @@ export function resolveBeat(
       where = "";
     }
 
+    // 有步骤被拒/截断时，模型新写的 state / knows / owes 可能是在描述那件
+    // 没发生的事，又没有可靠的字段能逐条对应到已结算步骤；保守沿用上一拍
+    // 的事实栏。mood / view / wanted 是私密态度，继续用这一拍的新值。
+    const previousMind = input.ledger.minds[id];
+    const memory: MindBeat["memory"] = {
+      ...thought.memory,
+      whereabouts: where,
+      ...(reason === ""
+        ? {}
+        : {
+            state: previousMind === undefined ? [] : [...previousMind.state],
+            knows: previousMind === undefined ? [] : [...previousMind.knows],
+            owes: previousMind === undefined ? [] : [...previousMind.owes],
+          }),
+    };
+
     resolved[id] = {
       ...thought,
       action: committedActions,
       line: committedLines,
       did: committedActions,
       ...(rawSteps.length > 0 ? { steps: committed } : {}),
-      memory: { ...thought.memory, whereabouts: where },
+      memory,
     };
   }
 

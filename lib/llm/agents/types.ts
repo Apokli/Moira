@@ -20,6 +20,12 @@ export interface PlayerFacts {
   changes: PlayerChange[];
 }
 
+/** 真正写进 stage 的玩家变化；歧义或没落地的道具变化不在 changes 里。 */
+export interface SettledPlayer {
+  position: string;
+  changes: PlayerChange[];
+}
+
 export interface DirectorOutput {
   present: string[];
   place: string;
