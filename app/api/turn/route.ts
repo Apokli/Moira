@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { attemptsOf, LlmError, playerMessage } from "@/lib/llm/errors";
 import { resolveProvider } from "@/lib/llm/provider";
 import { generateTurnV2 } from "@/lib/llm/agents/turn";
+import { resolvePlayerAnchor } from "@/lib/llm/agents/playerAnchor";
 import {
   parseLedgerV2,
   PLAYER_ACTION_PREFIX,
@@ -149,8 +150,28 @@ export async function POST(request: Request) {
     }
   }
 
+  if (
+    record.playerAnchor !== undefined &&
+    typeof record.playerAnchor !== "string"
+  ) {
+    return json({ error: "playerAnchor 必须是字符串。" }, 400);
+  }
+  // 当前明确输入最优先；旧调用方没有 playerAnchor 时只影响快进/空继续。
+  const playerAnchor = resolvePlayerAnchor(
+    input,
+    advance,
+    typeof record.playerAnchor === "string" ? record.playerAnchor : undefined,
+  ).slice(0, SESSION_LIMITS.inputChars);
+
   try {
-    const result = await generateTurnV2({ bible, ledger, recent, input, advance });
+    const result = await generateTurnV2({
+      bible,
+      ledger,
+      recent,
+      input,
+      advance,
+      playerAnchor,
+    });
     console.info(
       `[api/turn] v2 provider=${result.provider} status=200 attempts=${result.attempts} minds=${Object.keys(result.thoughts).length} failures=${result.failures.length} ms=${result.timings.total} director=${result.timings.director} mindsMs=${result.timings.minds} writer=${result.timings.writer}${advanceNote}`,
     );

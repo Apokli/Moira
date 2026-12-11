@@ -29,6 +29,7 @@ import type {
   WriterOutput,
 } from "@/lib/llm/agents/types";
 import { pickProtagonist } from "@/lib/llm/agents/shared";
+import { resolvePlayerAnchor } from "@/lib/llm/agents/playerAnchor";
 import { pendingOffersFor, resolveBeat } from "@/lib/llm/agents/resolve";
 import { suppressEnding } from "@/lib/story-ending-policy";
 import {
@@ -45,6 +46,11 @@ export interface TurnInputV2 {
   recent: string[][];
   input: string;
   advance?: boolean;
+  /**
+   * 客户端从真实 scenes 里选出的、主角最近一次明确表态。
+   * 当前 input 优先；快进/空继续时才会用到它。旧调用方可以不给。
+   */
+  playerAnchor?: string;
 }
 
 export interface TurnResultV2 {
@@ -113,6 +119,11 @@ function toWriterInput(
     present: director.present,
     player,
     settledStage,
+    playerAnchor: resolvePlayerAnchor(
+      input.input,
+      input.advance ?? false,
+      input.playerAnchor,
+    ),
   };
 }
 

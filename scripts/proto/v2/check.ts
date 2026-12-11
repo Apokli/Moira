@@ -17,8 +17,14 @@ import {
   fallbackWriter,
   findInventedLine,
   findMissingLine,
+  stripProtagonistInvention,
   WRITER_SYSTEM_PROMPT,
 } from "../../../lib/llm/agents/writer";
+import {
+  isDeliberatePlayerText,
+  resolvePlayerAnchor,
+  selectPlayerAnchor,
+} from "../../../lib/llm/agents/playerAnchor";
 import {
   buildCharacterMessages,
   CHARACTER_SYSTEM_PROMPT,
@@ -4091,6 +4097,253 @@ async function main(): Promise<void> {
   });
   if (legacyThoughtSession.scenes[0]?.thoughts?.n1?.steps !== undefined) {
     fail("旧场景的想法被塞进了不存在的 steps");
+  }
+
+  // 主角锚点：当前明确输入优先；快进、空继续和系统占位都不算新表态；
+  // 没有当前输入时，沿真实 scenes 往前找，可以越过最近三场。
+  const anchorScenes = [
+    { action: "我嘴上不服，退到一旁继续看。", advance: false },
+    { action: "", advance: true },
+    { action: "", advance: true },
+    { action: "", advance: true },
+    { action: "", advance: true },
+  ];
+  const fromHistory = selectPlayerAnchor(anchorScenes, "", false);
+  if (
+    fromHistory.source !== "history" ||
+    fromHistory.sceneIndex !== 0 ||
+    fromHistory.text !== "我嘴上不服，退到一旁继续看。"
+  ) {
+    fail("越过最近三场的旧表态没有被找回");
+  }
+  const blankContinue = selectPlayerAnchor(anchorScenes, "   ", false);
+  if (blankContinue.source !== "history" || blankContinue.sceneIndex !== 0) {
+    fail("空白继续被当成了新的主角表态");
+  }
+  const fastForward = selectPlayerAnchor(anchorScenes, "", true);
+  if (fastForward.source !== "history" || fastForward.sceneIndex !== 0) {
+    fail("快进被当成了新的主角表态");
+  }
+  const currentWins = selectPlayerAnchor(
+    anchorScenes,
+    "我改主意了，今天不练了。",
+    false,
+  );
+  if (
+    currentWins.source !== "current" ||
+    currentWins.text !== "我改主意了，今天不练了。"
+  ) {
+    fail("当前明确输入没有优先于旧表态");
+  }
+  const newerHistory = [
+    ...anchorScenes.slice(0, 4),
+    { action: "我改主意了，今天不练了。", advance: false },
+  ];
+  const latest = selectPlayerAnchor(newerHistory, "", false);
+  if (
+    latest.source !== "history" ||
+    latest.sceneIndex !== 4 ||
+    latest.text !== "我改主意了，今天不练了。"
+  ) {
+    fail("更早的旧表态覆盖了更新的玩家原文");
+  }
+  const noAnchor = selectPlayerAnchor(
+    [{ action: "", advance: true }, { action: undefined }],
+    "",
+    true,
+  );
+  if (noAnchor.source !== "none" || noAnchor.text !== "") {
+    fail("没有玩家原文的旧存档被造出了一个锚点");
+  }
+  if (
+    isDeliberatePlayerText("【系统】自动跳到下一个场景") ||
+    isDeliberatePlayerText("[system] auto advance") ||
+    !isDeliberatePlayerText("我退到一旁看着。") ||
+    isDeliberatePlayerText("   ")
+  ) {
+    fail("系统占位或空白文本被当成了玩家表态");
+  }
+  if (
+    resolvePlayerAnchor(
+      "我改主意了，今天不练了。",
+      false,
+      "我嘴上不服。",
+    ) !== "我改主意了，今天不练了。"
+  ) {
+    fail("服务端没有让当前明确输入覆盖客户端锚点");
+  }
+  if (
+    resolvePlayerAnchor("", true, "我嘴上不服。") !== "我嘴上不服。" ||
+    resolvePlayerAnchor("", true, "【系统】继续") !== ""
+  ) {
+    fail("快进时的锚点回退不对");
+  }
+
+  // 执笔只在空继续/快进时看历史锚点；当前明确输入已经在【玩家这一句】里。
+  const anchorWriter = buildWriterMessages({
+    bible,
+    ledger: stageLedger,
+    recent: [],
+    input: "",
+    advance: true,
+    director: stageDirector,
+    thoughts: stageThoughts,
+    present: ["p1", "n1"],
+    playerAnchor: "我嘴上不服，退到一旁继续看。",
+  })[1]?.content;
+  if (
+    typeof anchorWriter !== "string" ||
+    !anchorWriter.includes("【主角最近一次明确的立场（玩家原文）】") ||
+    !anchorWriter.includes("我嘴上不服，退到一旁继续看。")
+  ) {
+    fail("快进时执笔没有拿到历史玩家原文");
+  }
+  const currentWriter = buildWriterMessages({
+    bible,
+    ledger: stageLedger,
+    recent: [],
+    input: "我改主意了，今天不练了。",
+    advance: false,
+    director: stageDirector,
+    thoughts: stageThoughts,
+    present: ["p1", "n1"],
+    playerAnchor: "我嘴上不服，退到一旁继续看。",
+  })[1]?.content;
+  if (
+    typeof currentWriter !== "string" ||
+    currentWriter.includes("【主角最近一次明确的立场（玩家原文）】")
+  ) {
+    fail("当前明确输入下又重复塞进了历史锚点");
+  }
+
+  // 独立完成的 NPC 前缀照常结算；需要玩家新动作的一步仍停在边界之前。
+  const coherentPrefix = resolveOf(
+    "我嘴上不服，退到一旁继续看。",
+    stageLedger,
+    stageDirector,
+    {
+      n1: {
+        ...stageThoughts["n1"]!,
+        steps: [
+          { action: "把最后一组推完", line: "", boundary: false },
+          {
+            action: "把杠铃放回架，卸下两片杠铃片",
+            line: "",
+            boundary: false,
+          },
+          { action: "", line: "轮到你了。", boundary: true },
+        ],
+      },
+    },
+  );
+  if (
+    coherentPrefix.dropped[0]?.reason !== "pending-boundary" ||
+    coherentPrefix.thoughts["n1"]?.steps?.length !== 2 ||
+    coherentPrefix.thoughts["n1"]?.action !==
+      "把最后一组推完；把杠铃放回架，卸下两片杠铃片" ||
+    coherentPrefix.thoughts["n1"]?.line !== ""
+  ) {
+    fail("NPC 可独立完成的前缀没有完整结算，或边界后的步骤漏了出来");
+  }
+
+  // 兜底清洗：有锚点时放行短回嘴和轻反应；新承诺、内心独白仍删；
+  // 没有锚点时，玩家没写过的台词和身体反应都不补。
+  const noAnchorStrip = stripProtagonistInvention(
+    ["林岸低声说：「我就站这儿看着。」"],
+    "我站在原地。",
+    bible,
+    "p1",
+  );
+  if (noAnchorStrip.length !== 0) {
+    fail("没有锚点时仍给主角补了台词");
+  }
+  const briefRetort = stripProtagonistInvention(
+    ["林岸低声说：「我就站这儿看着。」"],
+    "",
+    bible,
+    "p1",
+    "我嘴上不服，退到一旁继续看。",
+  );
+  if (briefRetort.join("") !== "林岸低声说：「我就站这儿看着。」") {
+    fail("有锚点时短回嘴被误删");
+  }
+  const newCommitment = stripProtagonistInvention(
+    ["林岸说：「行，那就再来一组。」"],
+    "",
+    bible,
+    "p1",
+    "我嘴上不服，退到一旁继续看。",
+  );
+  if (newCommitment.length !== 0) {
+    fail("有锚点时仍把新答应/新决定当成了反应");
+  }
+  const innerVoice = stripProtagonistInvention(
+    ["林岸心里发紧，退到一旁。"],
+    "",
+    bible,
+    "p1",
+    "我嘴上不服，退到一旁继续看。",
+  );
+  if (innerVoice.length !== 0) {
+    fail("有锚点时仍给主角补了内心独白");
+  }
+  const softReaction = stripProtagonistInvention(
+    ["林岸的视线移开一瞬，又落回杠铃上。"],
+    "",
+    bible,
+    "p1",
+    "我嘴上不服，退到一旁继续看。",
+  );
+  if (softReaction.length !== 1) {
+    fail("有锚点时轻身体反应被误删");
+  }
+  const noAnchorSoft = stripProtagonistInvention(
+    ["林岸的视线移开一瞬，又落回杠铃上。"],
+    "",
+    bible,
+    "p1",
+  );
+  if (noAnchorSoft.length !== 0) {
+    fail("没有锚点时仍给主角补了身体反应");
+  }
+
+  // 台词来源判断：主角的短回嘴有锚点才放行；别人的新台词仍算凭空。
+  const thoughtWithLine: Record<string, MindBeat> = {
+    n1: { ...stageThoughts["n1"]!, line: "你站那儿看。" },
+  };
+  const inventedOptions = {
+    bible,
+    protagonistId: "p1",
+    playerAnchor: "我嘴上不服，退到一旁继续看。",
+  };
+  if (
+    findInventedLine(
+      ["林岸说：「我就站这儿看着。」"],
+      thoughtWithLine,
+      ["p1", "n1"],
+      inventedOptions,
+    ) !== null
+  ) {
+    fail("有锚点时主角的短回嘴仍被当成凭空台词");
+  }
+  if (
+    findInventedLine(
+      ["林岸说：「我就站这儿看着。」"],
+      thoughtWithLine,
+      ["p1", "n1"],
+    ) === null
+  ) {
+    fail("没有锚点时主角的短回嘴没有被拦下");
+  }
+  if (
+    findInventedLine(
+      ["周雾说：「你最好别后悔。」"],
+      thoughtWithLine,
+      ["p1", "n1"],
+      inventedOptions,
+    ) === null
+  ) {
+    fail("有锚点时别人的新台词没有被拦下");
   }
 }
 

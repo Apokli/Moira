@@ -22,6 +22,7 @@ import {
   type GameSession,
   type SessionScene,
 } from "@/lib/session";
+import { selectPlayerAnchor } from "@/lib/llm/agents/playerAnchor";
 import { suppressEnding } from "@/lib/story-ending-policy";
 
 interface SessionPlayerProps {
@@ -193,6 +194,13 @@ export default function SessionPlayer({
     const mindTimer = window.setTimeout(() => setPhase("她们在想"), 3200);
     const writerTimer = window.setTimeout(() => setPhase("在写"), 8000);
 
+    // 从真实 scenes 里找玩家最近一次明确表态；当前输入优先，快进不当成新立场。
+    const playerAnchor = selectPlayerAnchor(
+      session.scenes,
+      text,
+      advance,
+    ).text;
+
     try {
       const response = await fetch("/api/turn", {
         method: "POST",
@@ -204,12 +212,14 @@ export default function SessionPlayer({
                 ledger: session.ledger,
                 recent: lastScenes(session, 3),
                 advance: true,
+                ...(playerAnchor === "" ? {} : { playerAnchor }),
               }
             : {
                 bible: session.bible,
                 ledger: session.ledger,
                 recent: lastScenes(session, 3),
                 input: text,
+                ...(playerAnchor === "" ? {} : { playerAnchor }),
               },
         ),
       });
