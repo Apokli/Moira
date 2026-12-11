@@ -1569,6 +1569,415 @@ async function main(): Promise<void> {
     fail(`说清物件的交接没有只移走那一件：${JSON.stringify(specificStage)}`);
   }
 
+  // 上一拍已经递出、这一拍还没接过：待接交接要跨到下一拍；她不能先拿它做事。
+  const delayedLedger = cloneLedgerV2(handoffLedger);
+  delayedLedger.stage = [
+    "玩家位置：站在值班室门口",
+    "玩家随身：值班室钥匙；水壶",
+  ];
+  const delayedOfferInput = "我把值班室钥匙递给她。";
+  const delayedOfferDirector = playerDirector("", [], [
+    {
+      fact: "把值班室钥匙递给她",
+      object: "值班室钥匙",
+      recipient: "n1",
+    },
+  ]);
+  const delayedOfferThoughts: Record<string, MindBeat> = {
+    n1: {
+      ...stageThoughts.n1!,
+      action: "看着钥匙",
+      did: "看着钥匙",
+      steps: [{ action: "看着钥匙", line: "", boundary: false }],
+    },
+  };
+  const delayedOffer = resolveOf(
+    delayedOfferInput,
+    delayedLedger,
+    delayedOfferDirector,
+    delayedOfferThoughts,
+  );
+  if (delayedOffer.handoffs[0]?.confirmed !== false) {
+    fail("递出后还没接过就被判成了易手");
+  }
+  const delayedOfferStage = buildStage(
+    { bible, ledger: delayedLedger, input: delayedOfferInput },
+    delayedOfferDirector,
+    delayedOffer,
+  );
+  const delayedOfferCarry =
+    delayedOfferStage.find((entry) => entry.startsWith("玩家随身：")) ?? "";
+  if (!delayedOfferCarry.includes("值班室钥匙")) {
+    fail(`还没接过时钥匙没有留在玩家身上：${JSON.stringify(delayedOfferStage)}`);
+  }
+  const delayedNext = buildNextLedger(
+    { bible, ledger: delayedLedger, recent: [], input: delayedOfferInput },
+    delayedOfferDirector,
+    {
+      paragraphs: ["周雾看着那把钥匙，没有伸手。"],
+      hint: "钥匙还在他手里。",
+      ending: null,
+    },
+    delayedOffer,
+    delayedOfferStage,
+  );
+  if (delayedNext.pendingHandoffs?.[0]?.object !== "值班室钥匙") {
+    fail("未确认的递出没有留到下一拍");
+  }
+  const delayedReloaded = parseLedgerV2(
+    JSON.parse(JSON.stringify(delayedNext)),
+    bible,
+  );
+  if (delayedReloaded.pendingHandoffs?.[0]?.recipient !== "n1") {
+    fail("待接交接没有通过账本序列化读回");
+  }
+  const oldRaw = JSON.parse(JSON.stringify(emptyLedgerV2())) as Record<
+    string,
+    unknown
+  >;
+  delete oldRaw.pendingHandoffs;
+  const oldLoaded = parseLedgerV2(oldRaw, bible);
+  if (!Array.isArray(oldLoaded.pendingHandoffs) || oldLoaded.pendingHandoffs.length !== 0) {
+    fail("旧 v2 存档缺少 pendingHandoffs 时没有按空处理");
+  }
+
+  // 下一拍她直接用那把钥匙开门：没有接过，依赖它的步骤不能结算。
+  const observeInput = "我站在门边，看着她。";
+  const observeDirector = playerDirector();
+  const useThoughts: Record<string, MindBeat> = {
+    n1: {
+      ...stageThoughts.n1!,
+      action: "转手把钥匙插进锁孔，肩膀顺势顶开门",
+      did: "转手把钥匙插进锁孔，肩膀顺势顶开门",
+      steps: [
+        {
+          action: "转手把钥匙插进锁孔，肩膀顺势顶开门",
+          line: "登记本我拿了就还回来。",
+          boundary: false,
+        },
+      ],
+      memory: {
+        ...stageThoughts.n1!.memory,
+        whereabouts: "在值班室门口，钥匙攥在手里，正插锁",
+      },
+    },
+  };
+  const use = resolveOf(observeInput, delayedNext, observeDirector, useThoughts);
+  if (use.dropped[0]?.reason !== "player-conflict") {
+    fail("没有接过就用钥匙开门的步骤没有被结算掉");
+  }
+  if (use.thoughts.n1?.steps?.length !== 0) {
+    fail("没有接过就用钥匙开门的步骤仍留给了执笔");
+  }
+  if (use.handoffs[0]?.confirmed !== false) {
+    fail("没有接过的钥匙被开门动作当成了已易手");
+  }
+  const useStage = buildStage(
+    { bible, ledger: delayedNext, input: observeInput },
+    observeDirector,
+    use,
+  );
+  const useCarry =
+    useStage.find((entry) => entry.startsWith("玩家随身：")) ?? "";
+  if (
+    !useCarry.includes("值班室钥匙") ||
+    useStage.some((entry) => entry.includes("插进锁孔"))
+  ) {
+    fail(`没有接过时开门动作仍进了 stage：${JSON.stringify(useStage)}`);
+  }
+  const useBundle = buildWriterInput(
+    { bible, ledger: delayedNext, recent: [], input: observeInput },
+    observeDirector,
+    use,
+  );
+  const useWriter = buildWriterMessages(useBundle.input)[1]?.content;
+  if (
+    typeof useWriter !== "string" ||
+    !useWriter.includes("还没接过") ||
+    useWriter.includes("已交给")
+  ) {
+    fail("待接交接下一拍执笔没有拿到保守提示");
+  }
+  const useNext = buildNextLedger(
+    { bible, ledger: delayedNext, recent: [], input: observeInput },
+    observeDirector,
+    {
+      paragraphs: ["她没有去碰那把钥匙。"],
+      hint: "钥匙还在他手里。",
+      ending: null,
+    },
+    use,
+    useStage,
+  );
+  if (useNext.pendingHandoffs?.length !== 1) {
+    fail("一次失败的用钥匙动作把待接交接丢掉了");
+  }
+  const useCharacter = buildCharacterMessages({
+    bible,
+    ledger: useNext,
+    recent: [],
+    input: "我看着她。",
+    character: bible.characters[1]!,
+    protagonist: bible.characters[0]!,
+    cue: "",
+    clock: [],
+    place: "",
+    time: "",
+  })[1]?.content;
+  if (
+    typeof useCharacter !== "string" ||
+    !useCharacter.includes("玩家已经递到你面前") ||
+    useCharacter.includes("手里拿着钥匙")
+  ) {
+    fail("下一拍人物输入没有拿到待接交接的保守状态");
+  }
+
+  // 同一拍先接过再使用：接收先结算，后面的动作才允许。
+  const receiptUseThoughts: Record<string, MindBeat> = {
+    n1: {
+      ...stageThoughts.n1!,
+      steps: [
+        {
+          action: "接过钥匙",
+          line: "",
+          boundary: false,
+          receives: "钥匙",
+        },
+        {
+          action: "把钥匙插进锁孔，肩膀顺势顶开门",
+          line: "登记本我拿了就还回来。",
+          boundary: false,
+        },
+      ],
+      memory: {
+        ...stageThoughts.n1!.memory,
+        whereabouts: "在值班室门口，钥匙攥在手里，正插锁",
+      },
+    },
+  };
+  const receiptUse = resolveOf(
+    observeInput,
+    delayedNext,
+    observeDirector,
+    receiptUseThoughts,
+  );
+  if (receiptUse.handoffs[0]?.confirmed !== true) {
+    fail("先接过再使用没有确认交接");
+  }
+  if (receiptUse.thoughts.n1?.steps?.length !== 2) {
+    fail("先接过再使用没有保留两步已结算动作");
+  }
+  const receiptUseStage = buildStage(
+    { bible, ledger: delayedNext, input: observeInput },
+    observeDirector,
+    receiptUse,
+  );
+  const receiptUseCarry =
+    receiptUseStage.find((entry) => entry.startsWith("玩家随身：")) ?? "";
+  if (
+    receiptUseCarry.includes("值班室钥匙") ||
+    !receiptUseCarry.includes("水壶") ||
+    !receiptUseStage.some((entry) => entry.includes("接过钥匙")) ||
+    !receiptUseStage.some((entry) => entry.includes("插进锁孔"))
+  ) {
+    fail(`先接过再使用的 stage 不对：${JSON.stringify(receiptUseStage)}`);
+  }
+  const receiptUseNext = buildNextLedger(
+    { bible, ledger: delayedNext, recent: [], input: observeInput },
+    observeDirector,
+    {
+      paragraphs: ["她接过钥匙，转手插进锁孔，门开了。"],
+      hint: "钥匙到了她手里。",
+      ending: null,
+    },
+    receiptUse,
+    receiptUseStage,
+  );
+  if ((receiptUseNext.pendingHandoffs ?? []).length !== 0) {
+    fail("接过确认后待接交接没有清掉");
+  }
+  if (
+    !receiptUseNext.minds.n1?.state.some((entry) =>
+      entry.includes("手里拿着值班室钥匙"),
+    ) ||
+    !receiptUseNext.minds.n1?.whereabouts.includes("手里拿着值班室钥匙")
+  ) {
+    fail("先接过再使用后下一拍记忆没有留下持有人事实");
+  }
+  const receiptUseCharacter = buildCharacterMessages({
+    bible,
+    ledger: receiptUseNext,
+    recent: [],
+    input: "我站在门外等她。",
+    character: bible.characters[1]!,
+    protagonist: bible.characters[0]!,
+    cue: "",
+    clock: [],
+    place: "",
+    time: "",
+  })[1]?.content;
+  if (
+    typeof receiptUseCharacter !== "string" ||
+    !receiptUseCharacter.includes("手里拿着值班室钥匙") ||
+    receiptUseCharacter.includes("玩家已经递到你面前")
+  ) {
+    fail("先接过再使用后下一拍人物输入没有拿到持有人状态");
+  }
+  const receiptUseBundle = buildWriterInput(
+    { bible, ledger: delayedNext, recent: [], input: observeInput },
+    observeDirector,
+    receiptUse,
+  );
+  if (receiptUseBundle.input.player?.handoffs?.[0]?.confirmed !== true) {
+    fail("先接过再使用时执笔拿到的交接不是已确认");
+  }
+  const receiptUseWriter =
+    buildWriterMessages(receiptUseBundle.input)[1]?.content;
+  if (
+    typeof receiptUseWriter !== "string" ||
+    !receiptUseWriter.includes("已交给") ||
+    receiptUseWriter.includes("【这一拍只递出、还没被接过】")
+  ) {
+    fail("先接过再使用时执笔没有拿到已确认交接");
+  }
+
+  // 同一拍写下接过并立刻使用，也先按接收结算。
+  const simultaneous = resolveOf(
+    observeInput,
+    delayedNext,
+    observeDirector,
+    {
+      n1: {
+        ...stageThoughts.n1!,
+        steps: [
+          {
+            action: "接过钥匙，转手把钥匙插进锁孔",
+            line: "",
+            boundary: false,
+            receives: "钥匙",
+          },
+        ],
+      },
+    },
+  );
+  if (
+    simultaneous.handoffs[0]?.confirmed !== true ||
+    simultaneous.thoughts.n1?.steps?.length !== 1
+  ) {
+    fail("同一步接过并使用没有被当作先接收后使用");
+  }
+
+  // 只看、拒绝仍然可以发生；收回钥匙则把待接交接清掉。
+  const refuseThoughts: Record<string, MindBeat> = {
+    n1: {
+      ...stageThoughts.n1!,
+      action: "看着钥匙，没有伸手",
+      did: "看着钥匙，没有伸手",
+      steps: [
+        { action: "看着钥匙，没有伸手", line: "", boundary: false },
+      ],
+    },
+  };
+  const refuse = resolveOf(
+    "我看着她。",
+    delayedNext,
+    observeDirector,
+    refuseThoughts,
+  );
+  if (
+    refuse.dropped.length !== 0 ||
+    refuse.handoffs[0]?.confirmed !== false
+  ) {
+    fail("只是看着钥匙、没有接过时被当成了用钥匙");
+  }
+  const lookSmile = resolveOf(
+    "我看着她。",
+    delayedNext,
+    observeDirector,
+    {
+      n1: {
+        ...stageThoughts.n1!,
+        action: "看着钥匙笑了笑",
+        did: "看着钥匙笑了笑",
+        steps: [
+          { action: "看着钥匙笑了笑", line: "", boundary: false },
+        ],
+      },
+    },
+  );
+  if (lookSmile.dropped.length !== 0) {
+    fail("看着钥匙回应时被当成了用钥匙");
+  }
+  const withdrawLedger = cloneLedgerV2(delayedNext);
+  const withdraw = resolveOf(
+    "我把值班室钥匙收回口袋。",
+    withdrawLedger,
+    playerDirector("", [
+      { kind: "carry", fact: "把值班室钥匙收回口袋" },
+    ]),
+    stageThoughts,
+  );
+  if (withdraw.pending.length !== 0) {
+    fail("玩家收回钥匙后待接交接没有清掉");
+  }
+  const withdrawNext = buildNextLedger(
+    {
+      bible,
+      ledger: withdrawLedger,
+      recent: [],
+      input: "我把值班室钥匙收回口袋。",
+    },
+    playerDirector("", [
+      { kind: "carry", fact: "把值班室钥匙收回口袋" },
+    ]),
+    { paragraphs: ["他把钥匙收回口袋。"], hint: "", ending: null },
+    withdraw,
+    buildStage(
+      {
+        bible,
+        ledger: withdrawLedger,
+        input: "我把值班室钥匙收回口袋。",
+      },
+      playerDirector("", [
+        { kind: "carry", fact: "把值班室钥匙收回口袋" },
+      ]),
+      withdraw,
+    ),
+  );
+  if ((withdrawNext.pendingHandoffs ?? []).length !== 0) {
+    fail("收回钥匙后下一拍账本仍带着待接交接");
+  }
+
+  // 接错人不能确认；交接仍留给原指定的人。
+  const wrongNext = cloneLedgerV2(delayedNext);
+  wrongNext.present = ["p1", "n1", "n2"];
+  const wrongDelayed = resolveBeat(
+    { bible: handoffBible, ledger: wrongNext, input: "我看着她。" },
+    { ...playerDirector(), present: ["p1", "n1", "n2"] },
+    wrongThoughts,
+  );
+  if (wrongDelayed.handoffs.some((entry) => entry.confirmed)) {
+    fail("递错人时另一个人接过被当成了易手");
+  }
+  if (!wrongDelayed.dropped.some((entry) => entry.id === "n2")) {
+    fail("递错人时另一个人碰钥匙的动作没有被拦下");
+  }
+  if (wrongDelayed.pending.length !== 1) {
+    fail("递错人时给原指定人的待接交接被丢掉了");
+  }
+
+  // 换场后待接交接不跟着走。
+  const relocateDelayed = resolveOf(
+    "我走出档案室。",
+    delayedNext,
+    { ...observeDirector, place: "门外" },
+    stageThoughts,
+    true,
+  );
+  if (relocateDelayed.pending.length !== 0) {
+    fail("换场后仍带着上一场的待接交接");
+  }
+
   // 已确认的持有人事实要跨普通动作保留，不能被她的下一句位置/动作顶掉。
   const ownerLedger = cloneLedgerV2(handoffLedger);
   ownerLedger.stage = [

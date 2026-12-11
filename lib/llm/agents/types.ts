@@ -1,5 +1,11 @@
-import type { BeatThought, ClockItem, Mind } from "@/lib/session";
+import type {
+  BeatThought,
+  ClockItem,
+  Mind,
+  PendingHandoff,
+} from "@/lib/session";
 export type { BeatStep } from "@/lib/session";
+export type { PendingHandoff } from "@/lib/session";
 
 export interface Cue {
   id: string;
@@ -34,13 +40,7 @@ export interface PlayerFacts {
 }
 
 /** 这一拍的交接结果；confirmed 才真正易手。 */
-export interface SettledHandoff {
-  fact: string;
-  object: string;
-  recipient: string;
-  recipientName: string;
-  /** 玩家带着不止一件能对上这个泛称的东西；这时不判定易手。 */
-  ambiguous?: boolean;
+export interface SettledHandoff extends PendingHandoff {
   confirmed: boolean;
 }
 

@@ -23,6 +23,7 @@ export const CHARACTER_SYSTEM_PROMPT = [
   '{"mood":"此刻什么心情（第一人称，一到两句，最多 40 字）","want":"这一拍她想得到什么（一句，具体）","action":"她做了什么（可空字符串）","line":"她说了什么（可空字符串）","silent":"没说出口的（一句）","did":"这一拍造成的可见变化（可空字符串）","receives":"这一拍主动接过玩家递来的东西时，写清接过的东西；没接过就省略","steps":[{"action":"这一步做完的动作（可空字符串）","line":"这一步说的话（可空字符串）","boundary":false,"receives":"接过东西时同步写清；没接过就省略"}],"memory":{"mood":"最近一拍的处境情绪（一句，≤40 字）","view":["她怎么看主角"],"knows":["她知道、会影响她行动的事（含听谁说的）"],"owes":["她欠谁的 / 谁欠她的"],"state":["她自己的处境"],"wanted":["她下一步想要什么"],"whereabouts":"外人看得见她在哪、在干什么；有东西就写清在谁手里/在哪（一句，≤30 字）"}}',
   "如果她这一拍会顺着自己的反应或目标连做几步，steps 按先后列 1–4 步；每一步 action / line 至少有一个，可以是纯动作、纯台词或两者。只有一步、或没有成串动作时 steps 可以是空数组，仍用 action / line。",
   "玩家把东西递给她、她真的伸手接过时，必须把「接过」写进那一步的 action，并在同一步的 receives 写清接过的东西（用玩家说的物件原字）；只有一步、用顶层 action 时，就写在顶层 receives。只是看见、迟疑、拒绝、没有伸手，就不要写 receives。receives 只写她接过的物件，不是台词的转述。",
+  "【玩家递给你、还没接过的】里的东西仍在玩家手里。没有真的接过，就不能拿它做事（比如用他的钥匙开门），也不能在 whereabouts 或 state 里写成已经在手里；要接就先把接过写进 action，并在同一步的 receives 写清物件，接过之后才能接着用。只是看、等、拒绝或不碰它都可以。",
   "steps 不是任务清单，也不是每拍都要凑步数：一个动作做完就停也可以。到了需要玩家先同意、先动手、先发现或先回答才能继续的那一步，把该步 boundary 写成 true，并且不要列它后面的推测步骤；让玩家在这里插入。boundary 这一步本身还没发生，不要写进 action / did，也不要在 whereabouts 里写成已经做完。",
   "玩家只是看着、没说话，不等于她必须等他开口：她可以按自己的反应或目标连做几步，再在自然处停住；不要替玩家答应、跟上、接手或决定。这串步骤只发生这一拍内，不是下一拍或以后的安排。",
   "玩家直接问你、请你示范，或把话递到你手上时，不能只写 silent：至少用 action 或 line 给出一个看得见的回应；要示范就把动作写进 steps / action，不要停在准备。",
@@ -69,6 +70,22 @@ export interface CharacterInput {
   time: string;
 }
 
+/** 上一拍玩家递到这个人面前、她还没接过的物件；只给她本人看。 */
+function pendingOfferLines(
+  ledger: LedgerV2,
+  characterId: string,
+): string[] {
+  return (ledger.pendingHandoffs ?? [])
+    .filter(
+      (handoff) =>
+        handoff.recipient === characterId && handoff.ambiguous !== true,
+    )
+    .map(
+      (handoff) =>
+        `- ${handoff.object}：玩家已经递到你面前，你还没接过；它现在仍在玩家手里。`,
+    );
+}
+
 export function buildCharacterMessages(
   input: CharacterInput,
 ): ChatMessage[] {
@@ -76,6 +93,7 @@ export function buildCharacterMessages(
   const previous = input.ledger.minds[character.id];
   const protagonistName = input.protagonist?.name ?? "主角";
   const pronoun = pronounOf(character);
+  const pending = pendingOfferLines(input.ledger, character.id);
 
   return [
     {
@@ -106,6 +124,9 @@ export function buildCharacterMessages(
         "",
         "【上一拍结束时的可见状态（接着这里演）】",
         describeStage(input.ledger.stage),
+        ...(pending.length === 0
+          ? []
+          : ["", "【玩家递给你、还没接过的】", ...pending]),
         "",
         "【玩家这一句】",
         input.input.trim() === "" ? EMPTY : input.input,

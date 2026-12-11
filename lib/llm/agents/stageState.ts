@@ -3,6 +3,7 @@ import type { WorldBible } from "@/lib/world";
 import type {
   DirectorOutput,
   MindBeat,
+  PendingHandoff,
   PlayerChange,
   PlayerFacts,
   SettledHandoff,
@@ -406,6 +407,64 @@ export function objectHeadOf(fact: string): string {
   return object.length >= 2 ? object.slice(-2) : "";
 }
 
+const STATE_TAIL = /^(?:在|还|仍|依旧|已经)/;
+const NEGATIVE_TAIL = /^(?:没有|没|未|不|别)/;
+const LOCATIVE_TAIL = /^[上下里中前后旁边面处]$/;
+
+/**
+ * 人物这一步是不是要靠手里那件东西才能成立。
+ * 只说「看着钥匙」「钥匙还在他手里」不算；「把钥匙插进锁孔」「用钥匙开门」
+ * 「接过钥匙」这类才算。只看物件所在的小句，逗号后的另起动作不算在内。
+ */
+export function dependsOnHeld(action: string, object: string): boolean {
+  const original = trimFact(action);
+  if (original === "") {
+    return false;
+  }
+  const keys = [objectKey(object)];
+  const short = objectHeadOf(object) || objectHeadOfObject(object);
+  if (short !== "" && !keys.includes(short)) {
+    keys.push(short);
+  }
+  const propVerb = objectHeadOf(action) !== "";
+  for (const key of keys) {
+    if (key.length < 2) {
+      continue;
+    }
+    const index = original.indexOf(key);
+    if (index < 0) {
+      continue;
+    }
+    const before = original.slice(0, index);
+    const clauseStart = Math.max(
+      before.lastIndexOf("，"),
+      before.lastIndexOf(","),
+      before.lastIndexOf("；"),
+      before.lastIndexOf(";"),
+      before.lastIndexOf("。"),
+      before.lastIndexOf("！"),
+      before.lastIndexOf("？"),
+      before.lastIndexOf("!"),
+      before.lastIndexOf("?"),
+      before.lastIndexOf("\n"),
+    );
+    const clauseBefore = before.slice(clauseStart + 1).trim();
+    const after = original.slice(index + key.length);
+    const tail = (after.split(/[，,；;。！？!?\n]/)[0] ?? "").trim();
+    if (tail === "" || LOCATIVE_TAIL.test(tail)) {
+      return propVerb;
+    }
+    if (STATE_TAIL.test(tail) || NEGATIVE_TAIL.test(tail)) {
+      return false;
+    }
+    if (clauseBefore === "" || /[把将用]$/.test(clauseBefore)) {
+      return true;
+    }
+    return propVerb;
+  }
+  return false;
+}
+
 /** 旧 stage 里已确认的持有人事实；跨普通动作保留，直到被新的拿放/交接替代。 */
 const OWNER_FACT = /^([^：]+)：(?:接过|手里拿着)(.+)$/;
 
@@ -455,6 +514,8 @@ export interface ResolvedBeat {
   dropped: DroppedBeatAction[];
   /** 玩家这一拍的递出/接收结果；confirmed 才真正易手。 */
   handoffs: SettledHandoff[];
+  /** 可以带到下一拍的未确认交接；换场、收回、物件不在手里时清掉。 */
+  pending: PendingHandoff[];
 }
 
 export interface BeatStage {

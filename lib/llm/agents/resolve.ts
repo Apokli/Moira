@@ -4,14 +4,14 @@ import type {
   BeatStep,
   DirectorOutput,
   MindBeat,
+  PendingHandoff,
   SettledHandoff,
 } from "@/lib/llm/agents/types";
 import { pickProtagonist } from "@/lib/llm/agents/shared";
 import {
+  dependsOnHeld,
   emptyPlayerFacts,
   normalizeForMatch,
-  objectHeadOf,
-  objectHeadOfObject,
   objectKey,
   relocation,
   sameObject,
@@ -30,12 +30,10 @@ function previousFact(stage: string[], name: string): string {
 }
 
 /** 玩家这一句明确动过的东西；只用来判「谁先占了这件东西」。 */
-function playerObjectHeads(
-  player: ResolvedBeat["player"],
-): string[] {
+function playerObjectFacts(player: ResolvedBeat["player"]): string[] {
   return player.changes
-    .map((change) => objectHeadOf(change.fact))
-    .filter((head) => head.length >= 2);
+    .map((change) => trimFact(change.fact))
+    .filter((fact) => fact !== "");
 }
 
 function joinTexts(items: string[]): string {
@@ -45,7 +43,7 @@ function joinTexts(items: string[]): string {
 /** 候选动作能不能算这一拍已经做完、看得见的公开结果。 */
 function actionProblem(
   action: string,
-  heads: string[],
+  protectedObjects: string[],
 ): DroppedBeatAction["reason"] | "" {
   const text = action.trim();
   if (text === "") {
@@ -54,16 +52,27 @@ function actionProblem(
   if (!visibleDid(text)) {
     return "not-visible";
   }
-  if (heads.some((head) => normalizeForMatch(text).includes(head))) {
+  if (
+    protectedObjects.some((object) => dependsOnHeld(text, object))
+  ) {
     return "player-conflict";
   }
   return "";
 }
 
-/** 允许接过指定物件的动作，仍要避开玩家手里其它东西。 */
-function otherHeads(heads: string[], receipt: string): string[] {
-  const text = normalizeForMatch(receipt);
-  return heads.filter((head) => !text.includes(head));
+/** 找出这一步对应的、还没确认的交接；只有指定的接收人能确认。 */
+function receiptFor(
+  handoffs: SettledHandoff[],
+  id: string,
+  receives: string,
+): SettledHandoff | undefined {
+  return handoffs.find(
+    (entry) =>
+      entry.recipient === id &&
+      !entry.ambiguous &&
+      !entry.confirmed &&
+      sameObject(entry.object, receives),
+  );
 }
 
 /**
@@ -99,6 +108,37 @@ function carriedItems(stage: string[]): string[] {
     }
   }
   return items;
+}
+
+/**
+ * 上一拍留下的、还没被接过的交接。换场、接收人不在场、东西已不在玩家手里，
+ * 或玩家这一句又对同一件东西做了新的动作/递出时，就不再带进来。
+ */
+function carriedPending(
+  ledger: LedgerV2,
+  present: string[],
+  moved: boolean,
+  player: ResolvedBeat["player"],
+): SettledHandoff[] {
+  if (moved) {
+    return [];
+  }
+  const carried = carriedItems(ledger.stage);
+  const handoffs = player.handoffs ?? [];
+  const changes = player.changes.map((change) => change.fact);
+  return (ledger.pendingHandoffs ?? [])
+    .filter((entry) => entry.ambiguous !== true)
+    .filter((entry) => present.includes(entry.recipient))
+    .filter((entry) => carried.some((item) => sameObject(item, entry.object)))
+    .filter(
+      (entry) =>
+        !handoffs.some((handoff) => sameObject(handoff.object, entry.object)),
+    )
+    .filter(
+      (entry) =>
+        !changes.some((change) => sameObject(change, entry.object)),
+    )
+    .map((entry) => ({ ...entry, confirmed: false }));
 }
 
 /**
@@ -190,19 +230,35 @@ export function resolveBeat(
   const moved = relocation(input, director);
   // 玩家状态只认导演阶段带原文依据的抽取；没有就沿用上一拍，不靠动词表猜。
   const player = director.player ?? emptyPlayerFacts();
-  const handoffs = resolveHandoffs(
+  const currentHandoffs = resolveHandoffs(
     input.bible,
     protagonist?.id ?? null,
     director.present,
     input.ledger,
     player,
   );
-  const heads = [
-    ...playerObjectHeads(player),
-    ...(player.handoffs ?? [])
-      .map((handoff) => objectHeadOfObject(handoff.object))
-      .filter((head) => head.length >= 2),
-  ];
+  // 上一拍留下的待接交接和这一拍的新递出合并；真正易手仍只认 receives。
+  const handoffs: SettledHandoff[] = [];
+  for (const handoff of [
+    ...carriedPending(input.ledger, director.present, moved, player),
+    ...currentHandoffs,
+  ]) {
+    if (
+      handoffs.some(
+        (entry) =>
+          entry.recipient === handoff.recipient &&
+          sameObject(entry.object, handoff.object),
+      )
+    ) {
+      continue;
+    }
+    handoffs.push(handoff);
+  }
+  const playerObjects = playerObjectFacts(player);
+  const unconfirmedObjects = (): string[] =>
+    handoffs
+      .filter((handoff) => !handoff.confirmed)
+      .map((handoff) => handoff.object);
 
   const resolved: Record<string, MindBeat> = {};
   const dropped: DroppedBeatAction[] = [];
@@ -217,6 +273,7 @@ export function resolveBeat(
 
     const rawSteps = thought.steps ?? [];
     const committed: BeatStep[] = [];
+    const receivedObjects = new Set<string>();
     let pending: BeatStep | null = null;
     let reason: DroppedBeatAction["reason"] | "" = "";
 
@@ -231,26 +288,24 @@ export function resolveBeat(
           break;
         }
         const receives = trimFact(step.receives ?? "");
-        const handoff =
-          receives === ""
-            ? undefined
-            : handoffs.find(
-                (entry) =>
-                  entry.recipient === id &&
-                  !entry.ambiguous &&
-                  !entry.confirmed &&
-                  sameObject(entry.object, receives),
-              );
+        const handoff = receiptFor(handoffs, id, receives);
         const isReceipt =
           handoff !== undefined &&
           step.action.trim() !== "" &&
           visibleDid(step.action);
-        // 玩家递出的同一件东西，被指定的人接过时是配合，不是抢；
-        // 其他人碰它仍按冲突让位。
-        const problem = actionProblem(
-          step.action,
-          isReceipt ? otherHeads(heads, receives) : heads,
+        // 玩家递出的同一件东西，被指定的人接过时是配合，不是抢；还没接过时，
+        // 要靠这件东西才能成立的动作让位；只是看、等、回应不在这里拦。
+        const protectedObjects = [
+          ...playerObjects,
+          ...unconfirmedObjects(),
+        ].filter(
+          (object) =>
+            ![...receivedObjects].some((received) =>
+              sameObject(object, received),
+            ) &&
+            !(isReceipt && sameObject(object, receives)),
         );
+        const problem = actionProblem(step.action, protectedObjects);
         if (problem !== "") {
           pending = step;
           reason = problem;
@@ -266,6 +321,7 @@ export function resolveBeat(
         });
         if (isReceipt && handoff !== undefined) {
           handoff.confirmed = true;
+          receivedObjects.add(handoff.object);
           const list = receipts.get(id) ?? [];
           list.push(handoff);
           receipts.set(id, list);
@@ -291,18 +347,16 @@ export function resolveBeat(
       const handoff =
         receives === "" || action === ""
           ? undefined
-          : handoffs.find(
-              (entry) =>
-                entry.recipient === id &&
-                !entry.ambiguous &&
-                !entry.confirmed &&
-                sameObject(entry.object, receives),
-            );
+          : receiptFor(handoffs, id, receives);
       const isReceipt = handoff !== undefined && visibleDid(action);
-      const problem = actionProblem(
-        candidate,
-        isReceipt ? otherHeads(heads, receives) : heads,
+      const protectedObjects = [
+        ...playerObjects,
+        ...unconfirmedObjects(),
+      ].filter(
+        (object) =>
+          !(isReceipt && sameObject(object, receives)),
       );
+      const problem = actionProblem(candidate, protectedObjects);
       if (problem !== "") {
         reason = problem;
         pending = { action: candidate, line: "", boundary: false };
@@ -324,6 +378,7 @@ export function resolveBeat(
         }
         if (isReceipt && handoff !== undefined) {
           handoff.confirmed = true;
+          receivedObjects.add(handoff.object);
           const list = receipts.get(id) ?? [];
           list.push(handoff);
           receipts.set(id, list);
@@ -416,5 +471,13 @@ export function resolveBeat(
     resolved[id] = resolvedThought;
   }
 
-  return { moved, player, thoughts: resolved, dropped, handoffs };
+  const pending: PendingHandoff[] = moved
+    ? []
+    : handoffs
+        .filter(
+          (handoff) => !handoff.confirmed && handoff.ambiguous !== true,
+        )
+        .slice(0, SESSION_LIMITS.pendingHandoffs)
+        .map(({ confirmed: _confirmed, ...handoff }) => handoff);
+  return { moved, player, thoughts: resolved, dropped, handoffs, pending };
 }

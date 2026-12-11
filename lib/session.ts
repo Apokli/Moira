@@ -59,6 +59,16 @@ export interface ClockItem {
   what: string;
 }
 
+/** 玩家已经递向在场人物、但对方还没接过的物件；下一拍仍可被同一人接过。 */
+export interface PendingHandoff {
+  fact: string;
+  object: string;
+  recipient: string;
+  recipientName: string;
+  /** 玩家带着不止一件能对上泛称的东西；这种交接不能确认。 */
+  ambiguous?: boolean;
+}
+
 /** v2 账本：只存场面、时钟和每个人自己的记忆。 */
 export interface LedgerV2 {
   place: string;
@@ -68,6 +78,8 @@ export interface LedgerV2 {
   present: string[];
   /** 上一拍结束时观众已经看到的姿态和道具归属；只写可见事实。 */
   stage: string[];
+  /** 已经递出、还没被接过的交接；旧存档没有这一项。 */
+  pendingHandoffs?: PendingHandoff[];
   /** 上回说到，≤3 句。 */
   recap: string[];
   clock: ClockItem[];
@@ -153,6 +165,7 @@ export const SESSION_LIMITS = {
   whereabouts: 30,
   stage: 8,
   stageEntry: 90,
+  pendingHandoffs: 4,
   recap: 3,
   clock: 3,
 } as const;
@@ -572,6 +585,68 @@ export function parseLedgerV2(raw: unknown, bible: WorldBible): LedgerV2 {
     }
   }
 
+  // 旧 v2 存档没有待接交接；坏条目直接丢掉，不拖垮整份账本。
+  const pendingHandoffs: PendingHandoff[] = [];
+  if (
+    record.pendingHandoffs !== undefined &&
+    record.pendingHandoffs !== null &&
+    Array.isArray(record.pendingHandoffs)
+  ) {
+    for (const item of record.pendingHandoffs) {
+      if (pendingHandoffs.length >= SESSION_LIMITS.pendingHandoffs) {
+        break;
+      }
+      if (typeof item !== "object" || item === null || Array.isArray(item)) {
+        continue;
+      }
+      const entry = item as Record<string, unknown>;
+      const fact =
+        typeof entry.fact === "string"
+          ? entry.fact.trim().slice(0, SESSION_LIMITS.stageEntry)
+          : "";
+      const object =
+        typeof entry.object === "string"
+          ? entry.object.trim().slice(0, SESSION_LIMITS.stageEntry)
+          : "";
+      const rawRecipient =
+        typeof entry.recipient === "string" ? entry.recipient.trim() : "";
+      if (fact === "" || object === "" || rawRecipient === "") {
+        continue;
+      }
+      const recipient = knownIds.has(rawRecipient)
+        ? rawRecipient
+        : bible.characters.find(
+            (character) => character.name.trim() === rawRecipient,
+          )?.id;
+      if (recipient === undefined) {
+        continue;
+      }
+      const character = bible.characters.find(
+        (candidate) => candidate.id === recipient,
+      );
+      if (character === undefined) {
+        continue;
+      }
+      if (
+        pendingHandoffs.some(
+          (existing) =>
+            existing.recipient === recipient &&
+            existing.fact === fact &&
+            existing.object === object,
+        )
+      ) {
+        continue;
+      }
+      pendingHandoffs.push({
+        fact,
+        object,
+        recipient,
+        recipientName: character.name,
+        ...(entry.ambiguous === true ? { ambiguous: true } : {}),
+      });
+    }
+  }
+
   const clock: ClockItem[] = [];
   const rawClock =
     record.clock === undefined ? [] : asArray(record.clock, "ledger.clock");
@@ -615,6 +690,7 @@ export function parseLedgerV2(raw: unknown, bible: WorldBible): LedgerV2 {
     clockMinutes: readClockMinutes(record.clockMinutes),
     present,
     stage,
+    pendingHandoffs,
     recap,
     clock,
     minds,
@@ -635,6 +711,7 @@ export function parseOpeningLedgerV2(raw: unknown, bible: WorldBible): LedgerV2 
             .slice(0, SESSION_LIMITS.cast)
         : legacy.cast.map((member) => member.id),
     stage: [],
+    pendingHandoffs: [],
     recap: [],
     clock: [],
     minds: {},
@@ -1329,6 +1406,7 @@ export function emptyLedgerV2(): LedgerV2 {
     clockMinutes: 0,
     present: [],
     stage: [],
+    pendingHandoffs: [],
     recap: [],
     clock: [],
     minds: {},

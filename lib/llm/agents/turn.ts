@@ -151,6 +151,7 @@ export function buildNextLedger(
     clockMinutes: input.ledger.clockMinutes,
     present: director.present,
     stage,
+    pendingHandoffs: resolution.pending,
     recap: buildRecap(writer.paragraphs),
     clock: director.clock.slice(0, 3),
     minds,
