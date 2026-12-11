@@ -1423,6 +1423,251 @@ async function main(): Promise<void> {
     fail(`递给不在场的人时钥匙被移走了：${JSON.stringify(absentStage)}`);
   }
 
+  // 泛称交接遇到玩家带着多件同名东西：不判易手，也不给执笔矛盾的持有人。
+  const handoffDumbbellLedger = cloneLedgerV2(handoffLedger);
+  handoffDumbbellLedger.stage = [
+    "玩家位置：站在长凳旁",
+    "玩家随身：拿起12公斤的哑铃；拿起30公斤的哑铃",
+  ];
+  const handoffDumbbellInput = "我把哑铃递给她。";
+  const handoffDumbbellDirector = playerDirector("", [], [
+    { fact: "把哑铃递给她", object: "哑铃", recipient: "n1" },
+  ]);
+  const handoffDumbbellThoughts: Record<string, MindBeat> = {
+    n1: {
+      ...stageThoughts.n1!,
+      action: "接过哑铃",
+      did: "接过哑铃",
+      steps: [
+        {
+          action: "接过哑铃",
+          line: "",
+          boundary: false,
+          receives: "哑铃",
+        },
+      ],
+    },
+  };
+  const handoffDumbbell = resolveBeat(
+    { bible, ledger: handoffDumbbellLedger, input: handoffDumbbellInput },
+    handoffDumbbellDirector,
+    handoffDumbbellThoughts,
+  );
+  if (
+    handoffDumbbell.handoffs[0]?.confirmed !== false ||
+    handoffDumbbell.handoffs[0]?.ambiguous !== true
+  ) {
+    fail("泛称递出遇到多件同名东西时仍被判成了易手");
+  }
+  if (!handoffDumbbell.dropped.some((entry) => entry.id === "n1")) {
+    fail("泛称递出有歧义时，人物碰哑铃的动作没有被拦下");
+  }
+  const handoffDumbbellStage = buildStage(
+    { bible, ledger: handoffDumbbellLedger, input: handoffDumbbellInput },
+    handoffDumbbellDirector,
+    handoffDumbbell,
+  );
+  const handoffDumbbellCarry =
+    handoffDumbbellStage.find((entry) => entry.startsWith("玩家随身：")) ?? "";
+  if (
+    !handoffDumbbellCarry.includes("12公斤") ||
+    !handoffDumbbellCarry.includes("30公斤") ||
+    handoffDumbbellStage.some((entry) => entry.includes("接过哑铃"))
+  ) {
+    fail(`泛称递出有歧义时 stage 出现了矛盾的持有人：${JSON.stringify(handoffDumbbellStage)}`);
+  }
+  const ambiguousWriter = buildWriterMessages(
+    buildWriterInput(
+      {
+        bible,
+        ledger: handoffDumbbellLedger,
+        recent: [],
+        input: handoffDumbbellInput,
+      },
+      handoffDumbbellDirector,
+      handoffDumbbell,
+    ).input,
+  )[1]?.content;
+  if (
+    typeof ambiguousWriter !== "string" ||
+    !ambiguousWriter.includes("不能判定谁接过了哪一件") ||
+    ambiguousWriter.includes("已交给")
+  ) {
+    fail("泛称递出有歧义时执笔没有拿到保守提示");
+  }
+
+  // 只有一件对得上泛称时，仍按普通交接确认。
+  const singleLedger = cloneLedgerV2(handoffDumbbellLedger);
+  singleLedger.stage = [
+    "玩家位置：站在长凳旁",
+    "玩家随身：拿起12公斤的哑铃",
+  ];
+  const single = resolveBeat(
+    { bible, ledger: singleLedger, input: handoffDumbbellInput },
+    handoffDumbbellDirector,
+    handoffDumbbellThoughts,
+  );
+  if (single.handoffs[0]?.confirmed !== true) {
+    fail("只有一件对得上泛称时交接反而没有确认");
+  }
+  const singleStage = buildStage(
+    { bible, ledger: singleLedger, input: handoffDumbbellInput },
+    handoffDumbbellDirector,
+    single,
+  );
+  if (
+    singleStage.some((entry) => entry.startsWith("玩家随身：")) ||
+    !singleStage.some((entry) => entry.includes("接过哑铃"))
+  ) {
+    fail(`只有一件哑铃时交接没有落地：${JSON.stringify(singleStage)}`);
+  }
+
+  // 同一句话把物件说清楚时，仍然只移走被指定的那一件。
+  const specificInput = "我把12公斤的哑铃递给她。";
+  const specificDirector = playerDirector("", [], [
+    {
+      fact: "把12公斤的哑铃递给她",
+      object: "12公斤的哑铃",
+      recipient: "n1",
+    },
+  ]);
+  const specificThoughts: Record<string, MindBeat> = {
+    n1: {
+      ...stageThoughts.n1!,
+      action: "接过12公斤的哑铃",
+      did: "接过12公斤的哑铃",
+      steps: [
+        {
+          action: "接过12公斤的哑铃",
+          line: "",
+          boundary: false,
+          receives: "12公斤的哑铃",
+        },
+      ],
+    },
+  };
+  const specific = resolveBeat(
+    { bible, ledger: handoffDumbbellLedger, input: specificInput },
+    specificDirector,
+    specificThoughts,
+  );
+  if (specific.handoffs[0]?.confirmed !== true) {
+    fail("说清是哪一件的递出没有被确认");
+  }
+  const specificStage = buildStage(
+    { bible, ledger: handoffDumbbellLedger, input: specificInput },
+    specificDirector,
+    specific,
+  );
+  const specificCarry =
+    specificStage.find((entry) => entry.startsWith("玩家随身：")) ?? "";
+  if (
+    specificCarry.includes("12公斤") ||
+    !specificCarry.includes("30公斤") ||
+    !specificStage.some((entry) => entry.includes("接过12公斤的哑铃"))
+  ) {
+    fail(`说清物件的交接没有只移走那一件：${JSON.stringify(specificStage)}`);
+  }
+
+  // 已确认的持有人事实要跨普通动作保留，不能被她的下一句位置/动作顶掉。
+  const ownerLedger = cloneLedgerV2(handoffLedger);
+  ownerLedger.stage = [
+    "玩家位置：站在档案室门口",
+    "玩家随身：水壶",
+    "周雾：接过钥匙",
+  ];
+  const ownerThoughts: Record<string, MindBeat> = {
+    n1: {
+      ...stageThoughts.n1!,
+      action: "退到墙边",
+      did: "退到墙边",
+      steps: [{ action: "退到墙边", line: "", boundary: false }],
+    },
+  };
+  const owner = resolveOf(
+    "我退开半步。",
+    ownerLedger,
+    stageDirector,
+    ownerThoughts,
+  );
+  const ownerStage = buildStage(
+    { bible, ledger: ownerLedger, input: "我退开半步。" },
+    stageDirector,
+    owner,
+  );
+  if (
+    !ownerStage.includes("周雾：接过钥匙") ||
+    !ownerStage.some((entry) => entry.includes("退到墙边"))
+  ) {
+    fail(`普通动作把已确认的持有人事实顶掉了：${JSON.stringify(ownerStage)}`);
+  }
+  const ownerNext = buildNextLedger(
+    { bible, ledger: ownerLedger, recent: [], input: "我退开半步。" },
+    stageDirector,
+    {
+      paragraphs: ["周雾退到墙边，钥匙在她手里。"],
+      hint: "",
+      ending: null,
+    },
+    owner,
+    ownerStage,
+  );
+  const ownerCharacter = buildCharacterMessages({
+    bible,
+    ledger: ownerNext,
+    recent: [],
+    input: "我看着她。",
+    character: bible.characters[1]!,
+    protagonist: bible.characters[0]!,
+    cue: "",
+    clock: [],
+    place: "",
+    time: "",
+  })[1]?.content;
+  if (
+    typeof ownerCharacter !== "string" ||
+    !ownerCharacter.includes("接过钥匙")
+  ) {
+    fail("下一拍人物输入没有拿到已确认的持有人事实");
+  }
+  const releaseThoughts: Record<string, MindBeat> = {
+    n1: {
+      ...stageThoughts.n1!,
+      action: "把钥匙放在窗台上",
+      did: "把钥匙放在窗台上",
+      steps: [
+        { action: "把钥匙放在窗台上", line: "", boundary: false },
+      ],
+    },
+  };
+  const release = resolveOf(
+    "我把窗台让开。",
+    ownerLedger,
+    stageDirector,
+    releaseThoughts,
+  );
+  const releaseStage = buildStage(
+    { bible, ledger: ownerLedger, input: "我把窗台让开。" },
+    stageDirector,
+    release,
+  );
+  if (
+    releaseStage.includes("周雾：接过钥匙") ||
+    !releaseStage.some((entry) => entry.includes("把钥匙放在窗台上"))
+  ) {
+    fail(`新的放置动作没有替代旧持有人事实：${JSON.stringify(releaseStage)}`);
+  }
+  const movedOwnerStage = stageOf(
+    "我走出档案室。",
+    ownerLedger,
+    { ...stageDirector, place: "门外" },
+    ownerThoughts,
+    true,
+  );
+  if (movedOwnerStage.some((entry) => entry.includes("接过钥匙"))) {
+    fail(`换场后仍带着上一场的持有人事实：${JSON.stringify(movedOwnerStage)}`);
+  }
+
   // 导演输出里，递出是 handoffs，不是玩家自己拿起/放下。
   const parsedHandoff = parsePlayerFacts(
     {

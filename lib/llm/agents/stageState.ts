@@ -69,7 +69,7 @@ function hasObject(fact: string): string {
   return "";
 }
 
-function objectKey(fact: string): string {
+export function objectKey(fact: string): string {
   // 物件名本身（比如 handoff.object =「钥匙」）没有动词；退回整串再比。
   return normalize(hasObject(fact) || fact).replace(/的/g, "");
 }
@@ -406,6 +406,36 @@ export function objectHeadOf(fact: string): string {
   return object.length >= 2 ? object.slice(-2) : "";
 }
 
+/** 旧 stage 里已确认的持有人事实；跨普通动作保留，直到被新的拿放/交接替代。 */
+const OWNER_FACT = /^([^：]+)：(?:接过|手里拿着)(.+)$/;
+
+function ownerFacts(
+  stage: string[],
+): Array<{ name: string; object: string }> {
+  const owners: Array<{ name: string; object: string }> = [];
+  for (const entry of stage) {
+    const match = entry.match(OWNER_FACT);
+    if (match === null) {
+      continue;
+    }
+    const name = trimFact(match[1] ?? "");
+    const object = trimFact(match[2] ?? "");
+    if (name === "" || object === "") {
+      continue;
+    }
+    if (
+      owners.some(
+        (owner) =>
+          owner.name === name && sameObject(owner.object, object),
+      )
+    ) {
+      continue;
+    }
+    owners.push({ name, object });
+  }
+  return owners;
+}
+
 export interface DroppedBeatAction {
   id: string;
   action: string;
@@ -518,12 +548,10 @@ export function buildBeatStage(
     stage.push(joinFacts(STAGE_PLAYER_PROP, placed));
   }
 
+  const currentCharacters: string[] = [];
   for (const id of director.present) {
     if (id === protagonist?.id) {
       continue;
-    }
-    if (stage.length >= SESSION_LIMITS.stage) {
-      break;
     }
     const character = input.bible.characters.find((item) => item.id === id);
     if (character === undefined) {
@@ -548,7 +576,56 @@ export function buildBeatStage(
     const text = clip(
       fact !== "" ? `${character.name}：${fact}` : "",
     );
-    if (text !== "" && !stage.includes(text)) {
+    if (text !== "" && !currentCharacters.includes(text)) {
+      currentCharacters.push(text);
+    }
+  }
+
+  // 已确认的持有人是独立于人物这一拍动作的事实：她只是退到墙边，不该把
+  // 钥匙从 stage 里抹掉。只有同一件东西又被拿起/放下/递给、玩家已拿走，
+  // 或本拍已有新的确认交接时，旧持有人事实才退位。
+  if (!moved) {
+    for (const owner of ownerFacts(previous)) {
+      if (stage.length >= SESSION_LIMITS.stage) {
+        break;
+      }
+      const holder = input.bible.characters.find(
+        (item) => item.name === owner.name,
+      );
+      if (holder === undefined || !director.present.includes(holder.id)) {
+        continue;
+      }
+      if (
+        [...carried, ...placed].some((item) =>
+          sameObject(item, owner.object),
+        ) ||
+        confirmed.some((handoff) => sameObject(handoff.object, owner.object))
+      ) {
+        continue;
+      }
+      const superseded = currentCharacters.some((entry) => {
+        const index = entry.indexOf("：");
+        if (index < 0) {
+          return false;
+        }
+        const fact = trimFact(entry.slice(index + 1));
+        return objectHeadOf(fact) !== "" && sameObject(fact, owner.object);
+      });
+      if (superseded) {
+        continue;
+      }
+      const text = clip(`${owner.name}：接过${owner.object}`);
+      if (text !== "" && !stage.includes(text)) {
+        stage.push(text);
+      }
+    }
+  }
+
+  for (const text of currentCharacters) {
+    if (stage.length >= SESSION_LIMITS.stage) {
+      break;
+    }
+    if (!stage.includes(text)) {
       stage.push(text);
     }
   }

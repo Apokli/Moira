@@ -12,8 +12,10 @@ import {
   normalizeForMatch,
   objectHeadOf,
   objectHeadOfObject,
+  objectKey,
   relocation,
   sameObject,
+  STAGE_PLAYER_CARRY,
   stripQuotes,
   trimFact,
   visibleDid,
@@ -65,16 +67,54 @@ function otherHeads(heads: string[], receipt: string): string[] {
 }
 
 /**
+ * 交接物件的泛称能对上多件不同东西时才算歧义；同一件东西被写成两条事实
+ * 只算一件。其中恰好有一件精确同名，就把那件当成玩家说清的目标。
+ */
+function ambiguousMatches(matches: string[], object: string): boolean {
+  const key = objectKey(object);
+  if (matches.some((item) => objectKey(item) === key)) {
+    return false;
+  }
+  return new Set(matches.map((item) => objectKey(item))).size > 1;
+}
+
+/** 上一拍玩家随身带着的逐件事实；用来在泛称交接前先排除歧义。 */
+function carriedItems(stage: string[]): string[] {
+  const items: string[] = [];
+  for (const entry of stage) {
+    if (!entry.startsWith(STAGE_PLAYER_CARRY)) {
+      continue;
+    }
+    for (const part of entry.slice(STAGE_PLAYER_CARRY.length).split("；")) {
+      const item = trimFact(part);
+      if (
+        item !== "" &&
+        !items.some(
+          (existing) =>
+            normalizeForMatch(existing) === normalizeForMatch(item),
+        )
+      ) {
+        items.push(item);
+      }
+    }
+  }
+  return items;
+}
+
+/**
  * 把导演抽出的「玩家把东西递给谁」落到具体人物 id；主角和不存在的人不接。
  * 这一步只负责登记候选交接，真正易手要等人物阶段出现匹配的 receives。
+ * 玩家带着不止一件能对上泛称的东西时，交接保留为候选但永不确认。
  */
 function resolveHandoffs(
   bible: WorldBible,
   protagonistId: string | null,
   present: string[],
+  ledger: LedgerV2,
   player: ResolvedBeat["player"],
 ): SettledHandoff[] {
   const result: SettledHandoff[] = [];
+  const carried = carriedItems(ledger.stage);
   for (const handoff of player.handoffs ?? []) {
     const character = bible.characters.find(
       (item) => item.id === handoff.recipient || item.name === handoff.recipient,
@@ -96,11 +136,29 @@ function resolveHandoffs(
     ) {
       continue;
     }
+    const matches: string[] = [];
+    for (const item of [
+      ...carried,
+      ...player.changes.map((change) => change.fact),
+    ]) {
+      if (
+        sameObject(item, handoff.object) &&
+        !matches.some(
+          (existing) =>
+            normalizeForMatch(existing) === normalizeForMatch(item),
+        )
+      ) {
+        matches.push(item);
+      }
+    }
     result.push({
       fact: handoff.fact,
       object: handoff.object,
       recipient: character.id,
       recipientName: character.name,
+      ...(ambiguousMatches(matches, handoff.object)
+        ? { ambiguous: true }
+        : {}),
       confirmed: false,
     });
   }
@@ -136,6 +194,7 @@ export function resolveBeat(
     input.bible,
     protagonist?.id ?? null,
     director.present,
+    input.ledger,
     player,
   );
   const heads = [
@@ -178,6 +237,7 @@ export function resolveBeat(
             : handoffs.find(
                 (entry) =>
                   entry.recipient === id &&
+                  !entry.ambiguous &&
                   !entry.confirmed &&
                   sameObject(entry.object, receives),
               );
@@ -234,6 +294,7 @@ export function resolveBeat(
           : handoffs.find(
               (entry) =>
                 entry.recipient === id &&
+                !entry.ambiguous &&
                 !entry.confirmed &&
                 sameObject(entry.object, receives),
             );

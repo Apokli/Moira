@@ -119,7 +119,9 @@ function pendingOfferLines(player: SettledPlayer | undefined): string {
     .filter((handoff) => !handoff.confirmed)
     .map(
       (handoff) =>
-        `- ${handoff.object}：玩家已递向${handoff.recipientName}，${handoff.recipientName}这一拍还没接过；不要写成她已接过、拿住或收下。`,
+        handoff.ambiguous
+          ? `- ${handoff.object}：玩家带着不止一件能对上这个叫法的东西，这一拍不能判定谁接过了哪一件；不要写成${handoff.recipientName}已经接过、拿住或收下。`
+          : `- ${handoff.object}：玩家已递向${handoff.recipientName}，${handoff.recipientName}这一拍还没接过；不要写成她已接过、拿住或收下。`,
     )
     .join("\n");
 }
