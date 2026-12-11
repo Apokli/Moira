@@ -121,6 +121,11 @@ export function buildMockWriter(input: WriterInput): WriterOutput {
   const protagonist = pickProtagonist(input.bible);
   const protagonistName = protagonist?.name ?? "主角";
   const place = input.director.place.trim() === "" ? "这里" : input.director.place;
+  // 离线托管的第几拍：最近三场里已经出现过几次托管正文。
+  const autoBeat =
+    input.recent.filter((scene) =>
+      scene.some((paragraph) => paragraph.includes("托管续写")),
+    ).length + 1;
   const reactions = input.present
     .filter((id) => id !== protagonist?.id)
     .map((id) => {
@@ -139,15 +144,20 @@ export function buildMockWriter(input: WriterInput): WriterOutput {
     paragraphs: [
       input.advance
         ? `${protagonistName}跟着场面换到了${place}。`
-        : input.input.trim() === ""
-          ? `场面在${place}里停了一拍。`
-          : `${protagonistName}的话落在${place}里。`,
+        : input.auto === true
+          ? `托管续写的第 ${autoBeat} 拍仍在${place}，场上的人自己把话接了下去。`
+          : input.input.trim() === ""
+            ? `场面在${place}里停了一拍。`
+            : `${protagonistName}的话落在${place}里。`,
       reactions.length === 0
         ? "对面的人没有立刻接话，只把目光落在他身上。"
         : reactions.join("。") + "。",
       "这一拍没有散，反而更紧了。",
     ],
-    hint: "局面停在这里：顺着她的话往下问、把话挑明，或者先不接。",
+    hint:
+      input.auto === true
+        ? "托管续写停在下一拍之前：你可以接着写，也可以让它继续。"
+        : "局面停在这里：顺着她的话往下问、把话挑明，或者先不接。",
     ending: null,
   };
 }

@@ -126,11 +126,14 @@ export function resolveTurnInput(params: {
   explicitDirection?: string | undefined;
   ledgerDirection?: string | undefined;
   advance?: boolean;
+  /** 托管续写：没有玩家动作，但仍沿用当前这一场的指导。 */
+  auto?: boolean;
 }): ResolvedTurnInput {
   const parsed = parseTurnInput(params.rawInput);
   const explicit = normalizeDirection(params.explicitDirection);
   const newDirection = parsed.direction !== "" ? parsed.direction : explicit;
   const advance = params.advance === true;
+  const auto = params.auto === true;
   const direction = advance
     ? ""
     : newDirection !== ""
@@ -140,6 +143,6 @@ export function resolveTurnInput(params: {
     player: parsed.player,
     direction,
     newDirection,
-    allowEmptyPlayer: newDirection !== "",
+    allowEmptyPlayer: auto || newDirection !== "",
   };
 }

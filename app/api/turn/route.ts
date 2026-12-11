@@ -101,7 +101,30 @@ export async function POST(request: Request) {
     return json({ error: "advance 必须是布尔值。" }, 400);
   }
   const advance = record.advance === true;
-  const advanceNote = advance ? " advance=1" : "";
+
+  if (record.auto !== undefined && typeof record.auto !== "boolean") {
+    return json({ error: "auto 必须是布尔值。" }, 400);
+  }
+  const auto = record.auto === true;
+  if (auto && advance) {
+    return json({ error: "auto 不能与 advance 同时使用。" }, 400);
+  }
+  if (auto) {
+    // 托管续写不是玩家动作：不接受主角输入，也不接受新的场景指导。
+    if (typeof record.input === "string" && record.input.trim() !== "") {
+      return json({ error: "托管续写不能带主角动作。" }, 400);
+    }
+    if (
+      typeof record.direction === "string" &&
+      record.direction.trim() !== ""
+    ) {
+      return json(
+        { error: "托管续写不接收新的场景指导；当前指导会继续生效。" },
+        400,
+      );
+    }
+  }
+  const advanceNote = advance ? " advance=1" : auto ? " auto=1" : "";
 
   let bible: WorldBible;
   try {
@@ -155,10 +178,11 @@ export async function POST(request: Request) {
       typeof record.direction === "string" ? record.direction : undefined,
     ledgerDirection: ledger.direction,
     advance,
+    auto,
   });
-  // 快进从来不带主角动作；旧调用方若同时发了 input，也按旧行为忽略。
-  const input = advance ? "" : resolved.player;
-  if (!advance) {
+  // 快进和托管续写从来不带主角动作；旧调用方若同时发了 input，也按旧行为忽略。
+  const input = advance || auto ? "" : resolved.player;
+  if (!advance && !auto) {
     if (
       input.length > SESSION_LIMITS.inputChars ||
       resolved.newDirection.length > SESSION_LIMITS.directionChars
@@ -169,6 +193,10 @@ export async function POST(request: Request) {
     if (input === "" && !resolved.allowEmptyPlayer) {
       return json({ error: INPUT_INVALID }, 400);
     }
+  } else if (
+    resolved.newDirection.length > SESSION_LIMITS.directionChars
+  ) {
+    return json({ error: INPUT_INVALID }, 400);
   }
 
   if (
@@ -191,6 +219,7 @@ export async function POST(request: Request) {
       recent,
       input,
       advance,
+      auto,
       playerAnchor,
       direction: resolved.direction,
     });

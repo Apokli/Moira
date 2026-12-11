@@ -37,6 +37,7 @@ import {
   parseCharacterOutput,
 } from "../../../lib/llm/agents/character";
 import {
+  applyDirectorGuards,
   buildDirectorMessages,
   DIRECTOR_SYSTEM_PROMPT,
   parseDirectorOutput,
@@ -4814,6 +4815,228 @@ async function main(): Promise<void> {
     legacyDirectionSession.scenes[1]?.direction !== undefined
   ) {
     fail("旧存档被强行塞进了一个场景指导");
+  }
+
+  // 托管续写：空输入不是快进，也不伪造主角动作；沿用当前指导，
+  // 导演可以按场面自然换场，但开托管本身不会强制换场。
+  const autoDirection = "让她先把旧钥匙放到桌上，别催他回答。";
+  const autoLedger: LedgerV2 = {
+    ...emptyLedgerV2(),
+    place: "档案室",
+    time: "夜里",
+    present: ["p1", "n1"],
+    direction: autoDirection,
+    stage: ["周雾：手还按在档案袋上"],
+  };
+  const autoResolved = resolveTurnInput({
+    rawInput: "",
+    ledgerDirection: autoDirection,
+    auto: true,
+  });
+  if (
+    !autoResolved.allowEmptyPlayer ||
+    autoResolved.player !== "" ||
+    autoResolved.direction !== autoDirection
+  ) {
+    fail("托管续写没有沿用当前指导，或把空输入当成了空回合");
+  }
+  const autoDirectorOutput: DirectorOutput = {
+    present: ["p1", "n1"],
+    place: "走廊",
+    time: "半小时后",
+    cue: [],
+    clock: [],
+    offstage: [],
+  };
+  const autoDirectorInput = {
+    bible,
+    ledger: autoLedger,
+    recent: [],
+    input: "",
+    advance: false,
+    auto: true,
+    direction: autoDirection,
+  };
+  if (
+    applyDirectorGuards(autoDirectorOutput, autoDirectorInput).place !== "走廊"
+  ) {
+    fail("托管续写的自然换场被同场守卫打回去了");
+  }
+  if (
+    applyDirectorGuards(autoDirectorOutput, {
+      ...autoDirectorInput,
+      auto: false,
+    }).place !== "档案室"
+  ) {
+    fail("普通空指导回合不该允许换场");
+  }
+
+  // 托管自然换场仍走普通场景边界：指导在换场后失效，不跟着新场走。
+  const autoMoveInput = {
+    bible,
+    ledger: autoLedger,
+    recent: [],
+    input: "",
+    auto: true,
+  };
+  const autoMoveResolution = resolveBeat(
+    autoMoveInput,
+    autoDirectorOutput,
+    {},
+  );
+  if (!autoMoveResolution.moved) {
+    fail("托管里的自然换场没有被识别为移动");
+  }
+  const autoMovedLedger = buildNextLedger(
+    autoMoveInput,
+    autoDirectorOutput,
+    { paragraphs: ["托管换到了走廊。"], hint: "", ending: null },
+    autoMoveResolution,
+    buildStage(autoMoveInput, autoDirectorOutput, autoMoveResolution),
+  );
+  if (autoMovedLedger.direction !== undefined) {
+    fail("托管自然换场后场景指导没有按普通场景边界清掉");
+  }
+
+  // 导演/人物/执笔都收到托管说明；空输入不能再被当成「只给了场景指导」。
+  const autoDirectorUser = buildDirectorMessages(autoDirectorInput)[1]?.content;
+  if (
+    typeof autoDirectorUser !== "string" ||
+    !autoDirectorUser.includes("【托管续写") ||
+    !autoDirectorUser.includes("【本场场景指导")
+  ) {
+    fail("导演提示没有把托管续写和当前指导一起交底");
+  }
+  const autoCharacterUser = buildCharacterMessages({
+    bible,
+    ledger: autoLedger,
+    recent: [],
+    input: "",
+    character: n1,
+    protagonist: bible.characters[0] ?? null,
+    cue: "",
+    clock: [],
+    place: "档案室",
+    time: "夜里",
+    direction: autoDirection,
+    auto: true,
+  })[1]?.content;
+  if (
+    typeof autoCharacterUser !== "string" ||
+    !autoCharacterUser.includes("托管续写") ||
+    autoCharacterUser.includes("只给了场景指导")
+  ) {
+    fail("人物提示没有区分托管续写和只给指导的空回合");
+  }
+  const autoWriterUser = buildWriterMessages({
+    bible,
+    ledger: autoLedger,
+    recent: [],
+    input: "",
+    advance: false,
+    director: autoDirectorOutput,
+    thoughts: stageThoughts,
+    present: ["p1", "n1"],
+    direction: autoDirection,
+    auto: true,
+  })[1]?.content;
+  if (
+    typeof autoWriterUser !== "string" ||
+    !autoWriterUser.includes("【托管续写】") ||
+    autoWriterUser.includes("只给了场景指导")
+  ) {
+    fail("执笔提示没有区分托管续写和只给指导的空回合");
+  }
+
+  // 连续三拍：沿用玩家最近一次明确拒绝，不跑主角人物调用，也不强制换场。
+  const autoStance = "我摇头，往后退了半步：「我不签。」";
+  const autoScenes: GameSession["scenes"] = [
+    { id: "opening", paragraphs: ["开场。"], ledger: cloneLedgerV2(autoLedger) },
+    {
+      id: "turn-1",
+      paragraphs: ["她看着他，没有催。"],
+      action: autoStance,
+      ledger: cloneLedgerV2(autoLedger),
+    },
+  ];
+  const autoAnchor = selectPlayerAnchor(autoScenes, "", false);
+  if (
+    autoAnchor.source !== "history" ||
+    autoAnchor.text !== autoStance ||
+    resolvePlayerAnchor("", false, autoAnchor.text) !== autoStance
+  ) {
+    fail("托管续写没有沿用玩家最近一次明确立场");
+  }
+  let autoTurnLedger = cloneLedgerV2(autoLedger);
+  const autoParagraphs: string[] = [];
+  for (let index = 0; index < 3; index += 1) {
+    const result = await generateTurnV2({
+      bible,
+      ledger: autoTurnLedger,
+      recent: autoScenes.slice(-3).map((scene) => scene.paragraphs),
+      input: "",
+      auto: true,
+    });
+    if (result.thoughts.p1 !== undefined) {
+      fail("托管续写给主角跑了人物调用");
+    }
+    if (result.thoughts.n1 === undefined) {
+      fail("托管续写没有让在场人物自己行动");
+    }
+    if (result.ledger.direction !== autoDirection) {
+      fail("托管续写吞掉了当前场景指导");
+    }
+    if (result.ledger.place !== autoLedger.place) {
+      fail("离线托管的每一拍都被强制换了场");
+    }
+    const text = result.paragraphs.join("\n");
+    if (text.includes("我不签")) {
+      fail("托管续写把主角的拒绝改写成新的动作或台词");
+    }
+    autoParagraphs.push(text);
+    autoScenes.push({
+      id: `turn-${autoScenes.length}`,
+      paragraphs: result.paragraphs,
+      auto: true,
+      ledger: cloneLedgerV2(result.ledger),
+    });
+    autoTurnLedger = result.ledger;
+  }
+  if (new Set(autoParagraphs).size !== autoParagraphs.length) {
+    fail("连续托管没有产出不同的几拍");
+  }
+  if (autoScenes.filter((scene) => scene.auto === true).length !== 3) {
+    fail("托管场景没有带 auto 标记");
+  }
+  if (restoreTurnInput(autoScenes[autoScenes.length - 1]!) !== "") {
+    fail("托管场景撤回时被还原成了一段不存在的主角输入");
+  }
+  const autoSession = parseSession({
+    version: 2,
+    bible,
+    ledger: autoTurnLedger,
+    initialLedger: cloneLedgerV2(autoLedger),
+    scenes: autoScenes,
+    ended: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+  if (
+    autoSession.scenes.filter((scene) => scene.auto === true).length !== 3 ||
+    autoSession.scenes.some(
+      (scene) => scene.auto === true && scene.action !== undefined,
+    )
+  ) {
+    fail("托管场景的 auto/action 标记不对");
+  }
+  const autoRoundTrip = parseSession(JSON.parse(JSON.stringify(autoSession)));
+  if (
+    autoRoundTrip.scenes.filter((scene) => scene.auto === true).length !== 3
+  ) {
+    fail("托管标记在存档往返后丢了");
+  }
+  if (directionSession.scenes[1]?.auto !== undefined) {
+    fail("旧场景被强行标成了托管");
   }
 
   const longDirection = "导".repeat(SESSION_LIMITS.directionChars + 20);

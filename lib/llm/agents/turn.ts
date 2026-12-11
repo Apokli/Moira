@@ -56,6 +56,11 @@ export interface TurnInputV2 {
    * 旧调用方不给时沿用账本里的指导，快进时由 API 层传空。
    */
   direction?: string;
+  /**
+   * 托管续写：玩家没有写这一拍，也不是快进。API 层保证 input 为空；
+   * 主角不新增动作/锚点，只用历史里最近一次明确表态。
+   */
+  auto?: boolean;
 }
 
 export interface TurnResultV2 {
@@ -101,6 +106,7 @@ function toDirectorInput(input: TurnInputV2): DirectorInput {
     recent: input.recent,
     input: input.input,
     advance: input.advance ?? false,
+    auto: input.auto === true,
     direction: effectiveDirection(input),
   };
 }
@@ -142,6 +148,7 @@ function toWriterInput(
       input.playerAnchor,
     ),
     direction: effectiveDirection(input),
+    auto: input.auto === true,
   };
 }
 
@@ -231,6 +238,7 @@ export async function generateTurnV2(
         time: director.time,
         pendingOffers,
         direction: effectiveDirection(input),
+        auto: input.auto === true,
       };
       thoughts[id] = buildMockMind(characterInput);
     }
@@ -304,6 +312,7 @@ export async function generateTurnV2(
         time: director.time,
         pendingOffers,
         direction: effectiveDirection(input),
+        auto: input.auto === true,
       };
       const result = await runCharacterMind(characterInput);
       return { id, value: result.value, attempts: result.attempts };

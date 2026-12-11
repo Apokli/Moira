@@ -201,7 +201,17 @@ export function recentText(recent: string[][]): string {
     .join("\n\n");
 }
 
-export function playerSection(input: string, advance: boolean): string {
+export function playerSection(
+  input: string,
+  advance: boolean,
+  auto = false,
+): string {
+  if (auto) {
+    return [
+      "【玩家这一拍】",
+      "（玩家开启了托管续写，这一拍没有玩家动作或台词。主角不新增动作、台词、决定或同意/拒绝；不要让任何人停下来等玩家确认普通反应。）",
+    ].join("\n");
+  }
   if (advance) {
     return [
       "【玩家按下了「快进到下一个场景」】",

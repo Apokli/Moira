@@ -42,6 +42,21 @@ function readServerError(payload: unknown): string | null {
   return typeof error === "string" && error.trim() !== "" ? error : null;
 }
 
+type TurnOutcome =
+  | { status: "ok"; session: GameSession }
+  | { status: "error"; error: string }
+  | { status: "aborted" };
+
+interface TurnRequestOptions {
+  advance: boolean;
+  auto: boolean;
+  player: string;
+  direction: string;
+  signal?: AbortSignal;
+  /** 托管请求在真正保存前再确认一次：卸载/换 run 后不再落盘。 */
+  shouldCommit?: () => boolean;
+}
+
 /** 地点或时间变了就写一行小分隔；两个都没变就不出现。 */
 function travelLabel(
   scene: SessionScene,
@@ -76,10 +91,21 @@ export default function SessionPlayer({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [focusTick, setFocusTick] = useState(0);
+  const [autoActive, setAutoActive] = useState(false);
+  const [autoInterrupting, setAutoInterrupting] = useState(false);
+  const [autoNotice, setAutoNotice] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
+  const takeoverRef = useRef<HTMLButtonElement | null>(null);
   const shouldScroll = useRef(false);
+  // 托管只活在当前页面：刷新/关闭后不会自动恢复，也不留后台计时器。
+  const autoActiveRef = useRef(false);
+  const autoInterruptRef = useRef(false);
+  const autoInFlightRef = useRef(false);
+  const autoRunRef = useRef(0);
+  const autoAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
 
   // v2 没有总回合硬停：只有被明确标记结束的会话才收起输入。
   const finished = session.ended;
@@ -111,6 +137,24 @@ export default function SessionPlayer({
     element.setSelectionRange(end, end);
   }, [focusTick]);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      autoActiveRef.current = false;
+      autoInterruptRef.current = true;
+      autoRunRef.current += 1;
+      autoAbortRef.current?.abort();
+    };
+  }, []);
+
+  // 开始托管后把焦点交给「接管」，键盘用户也能马上收回输入。
+  useEffect(() => {
+    if (autoActive && !autoInterrupting) {
+      takeoverRef.current?.focus();
+    }
+  }, [autoActive, autoInterrupting]);
+
   // 只读抽屉：打开时锁 body 滚动、先把焦点放到关闭按钮，Esc 关闭。
   useEffect(() => {
     if (!drawerOpen) {
@@ -137,7 +181,7 @@ export default function SessionPlayer({
   }
 
   function withdrawScene(index: number) {
-    if (sending || index < 1) {
+    if (sending || autoActiveRef.current || index < 1) {
       return;
     }
     const scene = session.scenes[index];
@@ -187,27 +231,18 @@ export default function SessionPlayer({
     setFocusTick((tick) => tick + 1);
   }
 
-  async function sendTurn(advance: boolean) {
-    const parsed = parseTurnInput(input);
-    const text = parsed.player;
-    const direction = parsed.direction;
-    // 方向句也能单独提交：没有主角动作时仍走普通同场一拍，不伪造动作。
-    const hasContent = text !== "" || direction !== "";
-    if (sending || finished || (!advance && !hasContent)) {
-      return;
-    }
-
-    setSending(true);
-    setError(null);
-    setPhase("在摆场");
-    const mindTimer = window.setTimeout(() => setPhase("她们在想"), 3200);
-    const writerTimer = window.setTimeout(() => setPhase("在写"), 8000);
-
-    // 从真实 scenes 里找玩家最近一次明确表态；当前输入优先，快进不当成新立场。
-    // 指导不是主角动作，不能进入锚点。
+  /**
+   * 一次 /api/turn 请求 + 校验 + 落盘。手动、快进和托管共用同一条正常 API；
+   * auto 时请求里只有 auto:true 与历史锚点，没有主角动作或新指导。
+   */
+  async function requestTurn(
+    base: GameSession,
+    options: TurnRequestOptions,
+  ): Promise<TurnOutcome> {
+    const { advance, auto, player: text, direction } = options;
     const playerAnchor = selectPlayerAnchor(
-      session.scenes,
-      text,
+      base.scenes,
+      auto ? "" : text,
       advance,
     ).text;
 
@@ -218,21 +253,30 @@ export default function SessionPlayer({
         body: JSON.stringify(
           advance
             ? {
-                bible: session.bible,
-                ledger: session.ledger,
-                recent: lastScenes(session, 3),
+                bible: base.bible,
+                ledger: base.ledger,
+                recent: lastScenes(base, 3),
                 advance: true,
                 ...(playerAnchor === "" ? {} : { playerAnchor }),
               }
-            : {
-                bible: session.bible,
-                ledger: session.ledger,
-                recent: lastScenes(session, 3),
-                input: text,
-                ...(direction === "" ? {} : { direction }),
-                ...(playerAnchor === "" ? {} : { playerAnchor }),
-              },
+            : auto
+              ? {
+                  bible: base.bible,
+                  ledger: base.ledger,
+                  recent: lastScenes(base, 3),
+                  auto: true,
+                  ...(playerAnchor === "" ? {} : { playerAnchor }),
+                }
+              : {
+                  bible: base.bible,
+                  ledger: base.ledger,
+                  recent: lastScenes(base, 3),
+                  input: text,
+                  ...(direction === "" ? {} : { direction }),
+                  ...(playerAnchor === "" ? {} : { playerAnchor }),
+                },
         ),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
       });
 
       let payload: unknown = null;
@@ -247,15 +291,16 @@ export default function SessionPlayer({
           : null;
 
       if (!response.ok) {
-        setError(
-          readServerError(payload) ??
+        return {
+          status: "error",
+          error:
+            readServerError(payload) ??
             `这一回合没写成（${response.status}），再试一次。`,
-        );
-        return;
+        };
       }
 
       const paragraphs = parseParagraphs(record?.paragraphs);
-      const ledger = parseLedgerV2(record?.ledger, session.bible);
+      const ledger = parseLedgerV2(record?.ledger, base.bible);
       // 临时策略：服务端或旧客户端给出的 ending 都不再关闭故事。
       const endingText = suppressEnding(
         typeof record?.ending === "string" && record.ending.trim() !== ""
@@ -273,22 +318,24 @@ export default function SessionPlayer({
           : undefined;
 
       const nextSession: GameSession = {
-        ...session,
+        ...base,
         ledger,
         scenes: [
-          ...session.scenes,
+          ...base.scenes,
           {
-            id: `turn-${session.scenes.length}`,
+            id: `turn-${base.scenes.length}`,
             paragraphs,
             ledger: cloneLedgerV2(ledger),
             ...(hintText === undefined ? {} : { hint: hintText }),
             ...(thoughts === undefined ? {} : { thoughts }),
-            ...(advance
-              ? { action: "", advance: true }
-              : {
-                  action: text,
-                  ...(direction === "" ? {} : { direction }),
-                }),
+            ...(auto
+              ? { auto: true }
+              : advance
+                ? { action: "", advance: true }
+                : {
+                    action: text,
+                    ...(direction === "" ? {} : { direction }),
+                  }),
           },
         ],
         ended: endingText !== null,
@@ -297,30 +344,206 @@ export default function SessionPlayer({
       };
       const validated = parseSession(nextSession);
 
+      if (options.shouldCommit !== undefined && !options.shouldCommit()) {
+        return { status: "aborted" };
+      }
       if (!saveSession(validated)) {
-        setError("浏览器不允许写入本地存储，这一回合没能保存。");
-        return;
+        return {
+          status: "error",
+          error: "浏览器不允许写入本地存储，这一回合没能保存。",
+        };
       }
 
-      shouldScroll.current = true;
-      setSession(validated);
-      // 快进不动输入框：玩家写了一半的字留着，下一次普通回合还能用。
-      if (!advance) {
-        setInput("");
-      }
+      return { status: "ok", session: validated };
     } catch (caught) {
-      setError(
-        caught instanceof Error &&
+      if (caught instanceof DOMException && caught.name === "AbortError") {
+        return { status: "aborted" };
+      }
+      return {
+        status: "error",
+        error:
+          caught instanceof Error &&
           caught.message.startsWith("会话数据校验失败")
-          ? "模型这次没写出能用的内容，再点一次试试。"
-          : "网络中断，这一回合没写成，再试一次。",
-      );
+            ? "模型这次没写出能用的内容，再点一次试试。"
+            : "网络中断，这一回合没写成，再试一次。",
+      };
+    }
+  }
+
+  async function sendTurn(advance: boolean) {
+    const parsed = parseTurnInput(input);
+    const text = parsed.player;
+    const direction = parsed.direction;
+    // 方向句也能单独提交：没有主角动作时仍走普通同场一拍，不伪造动作。
+    const hasContent = text !== "" || direction !== "";
+    if (
+      sending ||
+      finished ||
+      autoActiveRef.current ||
+      (!advance && !hasContent)
+    ) {
+      return;
+    }
+
+    setSending(true);
+    setError(null);
+    setAutoNotice(null);
+    setPhase("在摆场");
+    const mindTimer = window.setTimeout(() => setPhase("她们在想"), 3200);
+    const writerTimer = window.setTimeout(() => setPhase("在写"), 8000);
+
+    try {
+      const outcome = await requestTurn(session, {
+        advance,
+        auto: false,
+        player: text,
+        direction,
+      });
+      if (outcome.status === "ok") {
+        shouldScroll.current = true;
+        setSession(outcome.session);
+        // 快进不动输入框：玩家写了一半的字留着，下一次普通回合还能用。
+        if (!advance) {
+          setInput("");
+        }
+      } else if (outcome.status === "error") {
+        setError(outcome.error);
+      }
     } finally {
       window.clearTimeout(mindTimer);
       window.clearTimeout(writerTimer);
       setPhase(null);
       setSending(false);
     }
+  }
+
+  async function requestAutoTurn(base: GameSession, runId: number) {
+    const controller = new AbortController();
+    autoAbortRef.current = controller;
+    autoInFlightRef.current = true;
+    setSending(true);
+    try {
+      return await requestTurn(base, {
+        advance: false,
+        auto: true,
+        player: "",
+        direction: "",
+        signal: controller.signal,
+        shouldCommit: () =>
+          mountedRef.current &&
+          autoActiveRef.current &&
+          autoRunRef.current === runId,
+      });
+    } finally {
+      autoInFlightRef.current = false;
+      if (autoAbortRef.current === controller) {
+        autoAbortRef.current = null;
+      }
+      if (mountedRef.current) {
+        setSending(false);
+      }
+    }
+  }
+
+  /**
+   * 托管循环：一次只发一个请求，下一次永远基于刚提交的会话。
+   * 点击「接管」只标记中断，让在途请求写完并保存一次；不会立刻再发下一拍。
+   */
+  async function runAuto(initial: GameSession) {
+    const runId = autoRunRef.current + 1;
+    autoRunRef.current = runId;
+    autoActiveRef.current = true;
+    autoInterruptRef.current = false;
+    setAutoActive(true);
+    setAutoInterrupting(false);
+    setAutoNotice(null);
+    setError(null);
+
+    let base = initial;
+    try {
+      while (
+        mountedRef.current &&
+        autoActiveRef.current &&
+        autoRunRef.current === runId
+      ) {
+        if (autoInterruptRef.current) {
+          break;
+        }
+        const outcome = await requestAutoTurn(base, runId);
+        if (!mountedRef.current || autoRunRef.current !== runId) {
+          return;
+        }
+        if (outcome.status === "aborted") {
+          return;
+        }
+        if (outcome.status === "error") {
+          autoActiveRef.current = false;
+          setAutoActive(false);
+          setAutoInterrupting(false);
+          setAutoNotice("托管已暂停，已回到手动。");
+          setError(
+            `${outcome.error} 托管已暂停，最新成功的状态仍然保留。`,
+          );
+          return;
+        }
+        base = outcome.session;
+        shouldScroll.current = true;
+        setSession(base);
+        // 在途时点过「接管」：这一拍已经落盘，这里交回输入，不再发下一拍。
+        if (autoInterruptRef.current) {
+          break;
+        }
+      }
+    } finally {
+      if (autoRunRef.current === runId) {
+        const interrupted = autoInterruptRef.current;
+        autoActiveRef.current = false;
+        autoInterruptRef.current = false;
+        if (mountedRef.current) {
+          setAutoActive(false);
+          setAutoInterrupting(false);
+          setSending(false);
+          if (interrupted) {
+            setAutoNotice("已接管，已回到手动。");
+          }
+          setFocusTick((tick) => tick + 1);
+        }
+      }
+    }
+  }
+
+  function startAuto() {
+    if (autoActiveRef.current || sending || finished) {
+      return;
+    }
+    // 没发出的草稿既不能丢掉，也不能被当成「同意」交给托管。
+    if (input.trim() !== "") {
+      setError("输入框里还有没发送的内容；先发送或清空，再开始托管。");
+      return;
+    }
+    setError(null);
+    setAutoNotice(null);
+    void runAuto(session);
+  }
+
+  function takeOver() {
+    if (!autoActiveRef.current) {
+      return;
+    }
+    if (autoInFlightRef.current) {
+      if (autoInterruptRef.current) {
+        return;
+      }
+      autoInterruptRef.current = true;
+      setAutoInterrupting(true);
+      return;
+    }
+    autoActiveRef.current = false;
+    setAutoActive(false);
+    setAutoInterrupting(false);
+    setAutoNotice("已接管，已回到手动。");
+    setSending(false);
+    setFocusTick((tick) => tick + 1);
   }
 
   function submit() {
@@ -353,6 +576,12 @@ export default function SessionPlayer({
     session.ledger.present.length > 0
       ? session.ledger.present
       : session.bible.characters.map((character) => character.id);
+  const autoStatus = autoActive
+    ? autoInterrupting
+      ? "接管中：等这一拍写完，就交回输入。"
+      : "托管中：导演正在续写下一拍。"
+    : autoNotice ??
+      (finished ? null : sending ? null : "手动：下一拍由你决定。");
 
   return (
     <main className="flex min-h-dvh w-full justify-center px-5 pt-6 pb-48 sm:pt-20 sm:pb-44">
@@ -400,6 +629,11 @@ export default function SessionPlayer({
                     {travel}
                   </p>
                 ) : null}
+                {scene.auto ? (
+                  <p className="mb-4 text-center text-xs tracking-[0.2em] text-muted">
+                    托管续写
+                  </p>
+                ) : null}
                 {scene.action ? (
                   <div className="group mb-4 flex items-start gap-1">
                     <p className="min-w-0 flex-1 border-l-2 border-line pl-3 text-[0.95rem] leading-relaxed text-muted">
@@ -410,7 +644,7 @@ export default function SessionPlayer({
                       <button
                         type="button"
                         aria-label="撤回这一句"
-                        disabled={sending}
+                        disabled={sending || autoActive}
                         onClick={() => withdrawScene(index)}
                         className={`-my-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-xs text-muted transition-opacity hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 ${
                           index === session.scenes.length - 1
@@ -428,14 +662,14 @@ export default function SessionPlayer({
                     <p key={paragraphIndex}>{paragraph}</p>
                   ))}
                 </div>
-                {(scene.advance || scene.direction) &&
+                {(scene.advance || scene.direction || scene.auto) &&
                 !scene.action &&
                 canWithdraw(index) ? (
                   <div className="mt-4 flex justify-end">
                     <button
                       type="button"
                       aria-label="撤回这一场"
-                      disabled={sending}
+                      disabled={sending || autoActive}
                       onClick={() => withdrawScene(index)}
                       className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md px-3 text-xs text-muted transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
                     >
@@ -474,9 +708,22 @@ export default function SessionPlayer({
         <div className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-canvas/95 backdrop-blur sm:left-16">
           <form
             onSubmit={handleSubmit}
+            aria-busy={sending}
             className="mx-auto w-full max-w-[32em] px-5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
           >
-            {sending ? (
+            {autoStatus ? (
+              <p
+                role="status"
+                aria-live="polite"
+                className={`mb-2 text-sm leading-relaxed ${
+                  autoActive ? "text-accent" : "text-muted"
+                }`}
+              >
+                {autoStatus}
+              </p>
+            ) : null}
+
+            {sending && !autoActive ? (
               <p
                 aria-live="polite"
                 className="mb-2 text-sm leading-relaxed text-muted"
@@ -501,7 +748,7 @@ export default function SessionPlayer({
                 rows={2}
                 maxLength={SESSION_LIMITS.inputChars}
                 value={input}
-                disabled={sending}
+                disabled={sending || autoActive}
                 onChange={(event) => setInput(event.target.value)}
                 onKeyDown={handleKeyDown}
                 placeholder={currentHint !== "" ? currentHint : "我想……"}
@@ -515,24 +762,47 @@ export default function SessionPlayer({
               </span>
             </div>
 
-            <div className="mt-2 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                aria-label="快进到下一个场景"
-                disabled={sending}
-                onClick={() => void advanceScene()}
-                className="flex min-h-[44px] items-center justify-center rounded-md border border-line px-4 text-sm text-ink transition-colors hover:bg-surface focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                快进到下一个场景
-              </button>
-              <button
-                type="submit"
-                disabled={sending || input.trim() === ""}
-                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-accent/70 bg-accent/10 px-5 text-sm text-accent transition-colors hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {sending ? phase ?? "在写" : "继续"}
-              </button>
-            </div>
+            {autoActive ? (
+              <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  ref={takeoverRef}
+                  type="button"
+                  onClick={takeOver}
+                  disabled={autoInterrupting}
+                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-accent/70 bg-accent/10 px-5 text-sm text-accent transition-colors hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {autoInterrupting ? "接管中…" : "接管"}
+                </button>
+              </div>
+            ) : (
+              <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  aria-label="开始托管：由导演继续写，直到你接管"
+                  disabled={sending}
+                  onClick={startAuto}
+                  className="flex min-h-[44px] items-center justify-center rounded-md border border-line px-4 text-sm text-ink transition-colors hover:bg-surface focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  开始托管
+                </button>
+                <button
+                  type="button"
+                  aria-label="快进到下一个场景"
+                  disabled={sending}
+                  onClick={() => void advanceScene()}
+                  className="flex min-h-[44px] items-center justify-center rounded-md border border-line px-4 text-sm text-ink transition-colors hover:bg-surface focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  快进到下一个场景
+                </button>
+                <button
+                  type="submit"
+                  disabled={sending || input.trim() === ""}
+                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-accent/70 bg-accent/10 px-5 text-sm text-accent transition-colors hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {sending ? phase ?? "在写" : "继续"}
+                </button>
+              </div>
+            )}
           </form>
         </div>
       )}

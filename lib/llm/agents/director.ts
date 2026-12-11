@@ -49,6 +49,9 @@ export const DIRECTOR_SYSTEM_PROMPT = [
   "【本场场景指导】是玩家写给这一场戏的排法，不是剧情里的台词，也不是玩家已经做过的动作。只用来决定这一拍的节奏、语气和人物表现，不要写进 place / time，也不要把它当成同意、拒绝或已经发生的事。",
   "场景指导只调整这一场的表现，不改写人物性格、能力、秘密或世界规则，也不能替人物或主角写入新的动机。玩家明确写下的拒绝、立场、拿着的东西和已经做过的动作优先。",
   "玩家这一回合没有写主角动作、只给了场景指导时，照常摆同一场：place / time 不变，不要换场，也不要替主角安排动作。",
+  "【托管续写】表示玩家这一拍没有写动作，故事自己往下走：照常排一整拍，让在场人物和世界自己行动，不要让他们停下来等玩家确认普通反应；玩家控制的主角不新增动作、台词、决定或同意/拒绝。",
+  "托管续写不是快进：不要为了推进而强制换场；只有这一场按既有规则自然走到新地点或新时间时，才更新 place / time。当前场景指导仍然有效。",
+  "托管续写里如果某个选择必须由玩家本人做（重大同意、拒绝、承诺、拿取或交出东西），不要替玩家选；让场面换一个方向，先由别人行动。",
   "clock 写 0–2 条会自己往前走的外部事件，比如「九点半熄灯」「三天后稽核组来查账」。",
   "offstage 写 0–3 条不在场但正在发生的事，留给提示用，比如「楼道里有人开始收摊」。",
   "不许写人物的动作、台词、心理，也不许写正文；你只排场面。",
@@ -61,6 +64,8 @@ export interface DirectorInput {
   recent: string[][];
   input: string;
   advance: boolean;
+  /** 托管续写：非快进、无玩家动作的自动续写。 */
+  auto?: boolean;
   /** 这一拍生效的场景指导；只是场外排法，不是玩家动作。 */
   direction?: string;
 }
@@ -110,8 +115,15 @@ export function buildDirectorMessages(
         "【最近三场原文】",
         recentText(input.recent),
         ...directionSection(input.direction),
+        ...(input.auto === true
+          ? [
+              "",
+              "【托管续写（玩家没有写这一拍）】",
+              "接着上一拍往下排一整拍：让在场人物和世界自己行动，不要等玩家确认普通反应。主角不新增动作、台词或决定；不强制换场，只有场面自然走到新地点或新时间时才改 place / time；当前场景指导仍然有效。",
+            ]
+          : []),
         "",
-        playerSection(input.input, input.advance),
+        playerSection(input.input, input.advance, input.auto === true),
       ].join("\n"),
     },
   ];
@@ -228,11 +240,15 @@ export function parseDirectorOutput(
   };
 }
 
-/** 玩家没提移动、也不是快进时，place/time 一律不许变。 */
+/** 玩家没提移动、也不是快进或托管时，place/time 一律不许变。 */
 export function applyDirectorGuards(
   output: DirectorOutput,
   input: DirectorInput,
 ): DirectorOutput {
+  // 托管续写允许场面自然走到新地点；不强制换场，也不沿用玩家的移动信号。
+  if (input.auto === true) {
+    return output;
+  }
   const moved = input.advance || MOVE_SIGNAL.test(input.input);
   if (moved) {
     return output;
@@ -324,6 +340,7 @@ export async function runDirector(
       parsed.time.trim() === input.ledger.time.trim();
     const moveStuck =
       !input.advance &&
+      input.auto !== true &&
       MOVE_SIGNAL.test(input.input) &&
       parsed.place.trim() === input.ledger.place.trim();
 

@@ -131,6 +131,11 @@ export interface SessionScene {
   hint?: string;
   /** 这一场是「快进到下一个场景」生成的；旧会话没有这个字段。 */
   advance?: boolean;
+  /**
+   * 这一场是「托管续写」生成的：没有玩家动作，也不是快进。
+   * 只用于展示、撤回和连续性判断；旧会话没有这个字段，也不会自动恢复托管。
+   */
+  auto?: boolean;
   /** 这一回合玩家新写下的场景指导；只用于撤回时还原，不进入正文。 */
   direction?: string;
   /** 这一拍在场人物的想法，只读展示用。 */
@@ -1122,6 +1127,9 @@ export function parseSession(raw: unknown): GameSession {
     }
     if (sceneRecord.advance === true) {
       scene.advance = true;
+    }
+    if (sceneRecord.auto === true) {
+      scene.auto = true;
     }
     if (sceneRecord.ledger !== undefined && sceneRecord.ledger !== null) {
       try {
