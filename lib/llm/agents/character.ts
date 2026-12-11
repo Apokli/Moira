@@ -13,16 +13,21 @@ import {
   recentText,
   value,
 } from "@/lib/llm/agents/shared";
-import type { BeatStep, MindBeat } from "@/lib/llm/agents/types";
+import type {
+  BeatStep,
+  MindBeat,
+  PendingHandoff,
+} from "@/lib/llm/agents/types";
 import { SESSION_LIMITS } from "@/lib/session";
 import { runStage } from "@/lib/llm/agents/stage";
 
 export const CHARACTER_SYSTEM_PROMPT = [
   "你只扮演一个人物。你不是导演，也不是执笔；你只写这个人自己这一拍怎么想、怎么反应。只输出 JSON，不要 Markdown 代码块，不要解释。",
   "输出必须严格符合这个结构：",
-  '{"mood":"此刻什么心情（第一人称，一到两句，最多 40 字）","want":"这一拍她想得到什么（一句，具体）","action":"她做了什么（可空字符串）","line":"她说了什么（可空字符串）","silent":"没说出口的（一句）","did":"这一拍造成的可见变化（可空字符串）","receives":"这一拍主动接过玩家递来的东西时，写清接过的东西；没接过就省略","steps":[{"action":"这一步做完的动作（可空字符串）","line":"这一步说的话（可空字符串）","boundary":false,"receives":"接过东西时同步写清；没接过就省略"}],"memory":{"mood":"最近一拍的处境情绪（一句，≤40 字）","view":["她怎么看主角"],"knows":["她知道、会影响她行动的事（含听谁说的）"],"owes":["她欠谁的 / 谁欠她的"],"state":["她自己的处境"],"wanted":["她下一步想要什么"],"whereabouts":"外人看得见她在哪、在干什么；有东西就写清在谁手里/在哪（一句，≤30 字）"}}',
+  '{"mood":"此刻什么心情（第一人称，一到两句，最多 40 字）","want":"这一拍她想得到什么（一句，具体）","action":"她做了什么（可空字符串）","line":"她说了什么（可空字符串）","silent":"没说出口的（一句）","did":"这一拍造成的可见变化（可空字符串）","receives":"这一拍主动接过玩家递来的东西时，写清接过的东西；没接过就省略","uses":"这一拍真的用到玩家手里/刚递来的东西时，写清物件；只是提到或看见就省略","steps":[{"action":"这一步做完的动作（可空字符串）","line":"这一步说的话（可空字符串）","boundary":false,"receives":"接过东西时同步写清；没接过就省略","uses":"这一步真的用到玩家手里/刚递来的东西时写清物件；否则省略"}],"memory":{"mood":"最近一拍的处境情绪（一句，≤40 字）","view":["她怎么看主角"],"knows":["她知道、会影响她行动的事（含听谁说的）"],"owes":["她欠谁的 / 谁欠她的"],"state":["她自己的处境"],"wanted":["她下一步想要什么"],"whereabouts":"外人看得见她在哪、在干什么；有东西就写清在谁手里/在哪（一句，≤30 字）"}}',
   "如果她这一拍会顺着自己的反应或目标连做几步，steps 按先后列 1–4 步；每一步 action / line 至少有一个，可以是纯动作、纯台词或两者。只有一步、或没有成串动作时 steps 可以是空数组，仍用 action / line。",
   "玩家把东西递给她、她真的伸手接过时，必须把「接过」写进那一步的 action，并在同一步的 receives 写清接过的东西（用玩家说的物件原字）；只有一步、用顶层 action 时，就写在顶层 receives。只是看见、迟疑、拒绝、没有伸手，就不要写 receives。receives 只写她接过的物件，不是台词的转述。",
+  "这一步真的用到玩家手里或刚递来的东西时（包括接着用他的钥匙开门），在 uses 写清那件东西的原字；只是看到、提到、犹豫、等着用都不要写 uses。uses 表示动作依赖这件东西，不是台词转述。",
   "【玩家递给你、还没接过的】里的东西仍在玩家手里。没有真的接过，就不能拿它做事（比如用他的钥匙开门），也不能在 whereabouts 或 state 里写成已经在手里；要接就先把接过写进 action，并在同一步的 receives 写清物件，接过之后才能接着用。只是看、等、拒绝或不碰它都可以。",
   "steps 不是任务清单，也不是每拍都要凑步数：一个动作做完就停也可以。到了需要玩家先同意、先动手、先发现或先回答才能继续的那一步，把该步 boundary 写成 true，并且不要列它后面的推测步骤；让玩家在这里插入。boundary 这一步本身还没发生，不要写进 action / did，也不要在 whereabouts 里写成已经做完。",
   "玩家只是看着、没说话，不等于她必须等他开口：她可以按自己的反应或目标连做几步，再在自然处停住；不要替玩家答应、跟上、接手或决定。这串步骤只发生这一拍内，不是下一拍或以后的安排。",
@@ -68,14 +73,16 @@ export interface CharacterInput {
   clock: ClockItem[];
   place: string;
   time: string;
+  /** 这一拍实际有效的待接递出；给了就不再直接读 ledger 里的旧提示。 */
+  pendingOffers?: PendingHandoff[];
 }
 
 /** 上一拍玩家递到这个人面前、她还没接过的物件；只给她本人看。 */
 function pendingOfferLines(
-  ledger: LedgerV2,
+  offers: PendingHandoff[],
   characterId: string,
 ): string[] {
-  return (ledger.pendingHandoffs ?? [])
+  return offers
     .filter(
       (handoff) =>
         handoff.recipient === characterId && handoff.ambiguous !== true,
@@ -93,7 +100,10 @@ export function buildCharacterMessages(
   const previous = input.ledger.minds[character.id];
   const protagonistName = input.protagonist?.name ?? "主角";
   const pronoun = pronounOf(character);
-  const pending = pendingOfferLines(input.ledger, character.id);
+  const pending = pendingOfferLines(
+    input.pendingOffers ?? input.ledger.pendingHandoffs ?? [],
+    character.id,
+  );
 
   return [
     {
@@ -173,10 +183,11 @@ const CHARACTER_KEYS = new Set([
   "silent",
   "did",
   "receives",
+  "uses",
   "steps",
   "memory",
 ]);
-const STEP_KEYS = new Set(["action", "line", "boundary", "receives"]);
+const STEP_KEYS = new Set(["action", "line", "boundary", "receives", "uses"]);
 const MAX_STEPS = 4;
 
 function strictList(
@@ -271,11 +282,13 @@ function parseSteps(raw: unknown, path: string): BeatStep[] {
       throw new Error(`${path}[${index}].boundary 必须是布尔值。`);
     }
     const receives = asText(record.receives, SESSION_LIMITS.mindEntry);
+    const uses = asText(record.uses, SESSION_LIMITS.mindEntry);
     steps.push({
       action: asText(record.action, 300),
       line: asText(record.line, 300),
       boundary: boundary === true,
       ...(receives === "" ? {} : { receives }),
+      ...(uses === "" ? {} : { uses }),
     });
   });
   return steps;
@@ -308,6 +321,7 @@ export function parseCharacterOutput(
     `characters.${character.id}.steps`,
   );
   const receives = asText(record.receives, SESSION_LIMITS.mindEntry);
+  const uses = asText(record.uses, SESSION_LIMITS.mindEntry);
 
   return {
     mood,
@@ -317,13 +331,14 @@ export function parseCharacterOutput(
     silent: asText(record.silent, 200),
     did: asText(record.did, 200),
     ...(receives === "" ? {} : { receives }),
+    ...(uses === "" ? {} : { uses }),
     steps,
     memory,
   };
 }
 
 const CHARACTER_RETRY =
-  "上一版不符合人物输出格式。重写同一个人的这一拍：给 mood、want，以及完整的 memory（mood / view / knows / owes / state / wanted / whereabouts）；steps 只用 action / line / boundary / receives，不要多字段，不要写别人的动作或台词。";
+  "上一版不符合人物输出格式。重写同一个人的这一拍：给 mood、want，以及完整的 memory（mood / view / knows / owes / state / wanted / whereabouts）；steps 只用 action / line / boundary / receives / uses，不要多字段，不要写别人的动作或台词。";
 
 function memoryKey(text: string): string {
   return text.replace(/[\s，。！？、：；,.!?:;""''「」『』…—\-]/g, "");

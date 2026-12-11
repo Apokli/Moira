@@ -5,6 +5,7 @@ import type {
   DirectorOutput,
   MindBeat,
   PendingHandoff,
+  PlayerFacts,
   SettledHandoff,
 } from "@/lib/llm/agents/types";
 import { pickProtagonist } from "@/lib/llm/agents/shared";
@@ -112,19 +113,20 @@ function carriedItems(stage: string[]): string[] {
 
 /**
  * 上一拍留下的、还没被接过的交接。换场、接收人不在场、东西已不在玩家手里，
- * 或玩家这一句又对同一件东西做了新的动作/递出时，就不再带进来。
+ * 或玩家这一句又对同一件东西做了新的动作/递出/收回时，就不再带进来。
  */
-function carriedPending(
+function survivingPendingOffers(
   ledger: LedgerV2,
   present: string[],
   moved: boolean,
-  player: ResolvedBeat["player"],
-): SettledHandoff[] {
+  player: PlayerFacts,
+): PendingHandoff[] {
   if (moved) {
     return [];
   }
   const carried = carriedItems(ledger.stage);
   const handoffs = player.handoffs ?? [];
+  const withdrawals = player.withdrawals ?? [];
   const changes = player.changes.map((change) => change.fact);
   return (ledger.pendingHandoffs ?? [])
     .filter((entry) => entry.ambiguous !== true)
@@ -136,9 +138,42 @@ function carriedPending(
     )
     .filter(
       (entry) =>
-        !changes.some((change) => sameObject(change, entry.object)),
+        !withdrawals.some((withdrawal) =>
+          sameObject(withdrawal.object, entry.object),
+        ),
     )
-    .map((entry) => ({ ...entry, confirmed: false }));
+    .filter(
+      (entry) =>
+        !changes.some((change) => sameObject(change, entry.object)),
+    );
+}
+
+/**
+ * 这一拍人物能看到的有效递出：上一拍留下的待接交接，去掉换场和这一句的收回。
+ * 人物阶段和结算共用这一份，避免提示里还挂着已经收回的钥匙。
+ */
+export function pendingOffersFor(
+  input: { ledger: LedgerV2; advance?: boolean },
+  director: DirectorOutput,
+): PendingHandoff[] {
+  return survivingPendingOffers(
+    input.ledger,
+    director.present,
+    relocation(input, director),
+    director.player ?? emptyPlayerFacts(),
+  );
+}
+
+function carriedPending(
+  ledger: LedgerV2,
+  present: string[],
+  moved: boolean,
+  player: PlayerFacts,
+): SettledHandoff[] {
+  return survivingPendingOffers(ledger, present, moved, player).map((entry) => ({
+    ...entry,
+    confirmed: false,
+  }));
 }
 
 /**
@@ -305,7 +340,16 @@ export function resolveBeat(
             ) &&
             !(isReceipt && sameObject(object, receives)),
         );
-        const problem = actionProblem(step.action, protectedObjects);
+        const uses = trimFact(step.uses ?? "");
+        const explicitConflict =
+          (uses !== "" &&
+            protectedObjects.some((object) => sameObject(object, uses))) ||
+          (receives !== "" &&
+            !isReceipt &&
+            protectedObjects.some((object) => sameObject(object, receives)));
+        const problem = explicitConflict
+          ? "player-conflict"
+          : actionProblem(step.action, protectedObjects);
         if (problem !== "") {
           pending = step;
           reason = problem;
@@ -318,6 +362,7 @@ export function resolveBeat(
           ...(isReceipt && handoff !== undefined
             ? { receives: handoff.object }
             : {}),
+          ...(uses === "" ? {} : { uses }),
         });
         if (isReceipt && handoff !== undefined) {
           handoff.confirmed = true;
@@ -356,7 +401,16 @@ export function resolveBeat(
         (object) =>
           !(isReceipt && sameObject(object, receives)),
       );
-      const problem = actionProblem(candidate, protectedObjects);
+      const uses = trimFact(thought.uses ?? "");
+      const explicitConflict =
+        (uses !== "" &&
+          protectedObjects.some((object) => sameObject(object, uses))) ||
+        (receives !== "" &&
+          !isReceipt &&
+          protectedObjects.some((object) => sameObject(object, receives)));
+      const problem = explicitConflict
+        ? "player-conflict"
+        : actionProblem(candidate, protectedObjects);
       if (problem !== "") {
         reason = problem;
         pending = { action: candidate, line: "", boundary: false };
@@ -374,6 +428,7 @@ export function resolveBeat(
             ...(isReceipt && handoff !== undefined
               ? { receives: handoff.object }
               : {}),
+            ...(uses === "" ? {} : { uses }),
           });
         }
         if (isReceipt && handoff !== undefined) {
@@ -467,6 +522,9 @@ export function resolveBeat(
       )
     ) {
       delete resolvedThought.receives;
+    }
+    if (reason !== "") {
+      delete resolvedThought.uses;
     }
     resolved[id] = resolvedThought;
   }

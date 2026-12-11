@@ -30,6 +30,15 @@ export interface PlayerHandoff {
   recipient: string;
 }
 
+/** 玩家把已经递出、还没被接过的物件收回；只清待接交接，不改归属。 */
+export interface PlayerWithdrawal {
+  /** 收回动作的原文依据。 */
+  fact: string;
+  source?: string;
+  /** 收回的东西（source 里的原字）。 */
+  object: string;
+}
+
 /** 只收已经发生、看得见的玩家状态变化；没有把握时全空。 */
 export interface PlayerFacts {
   position: string;
@@ -37,6 +46,8 @@ export interface PlayerFacts {
   changes: PlayerChange[];
   /** 玩家这一句把东西递向某个在场人物；此时归属还没变。 */
   handoffs?: PlayerHandoff[];
+  /** 玩家这一句把还没被接过的递出收回。 */
+  withdrawals?: PlayerWithdrawal[];
 }
 
 /** 这一拍的交接结果；confirmed 才真正易手。 */

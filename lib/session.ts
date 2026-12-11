@@ -93,6 +93,8 @@ export interface BeatStep {
   boundary: boolean;
   /** 这一步主动接过玩家递来的东西时，写清接过的东西；旧会话没有这一项。 */
   receives?: string;
+  /** 这一步真的用到玩家手里/刚递来的东西时，写清物件名；旧会话没有这一项。 */
+  uses?: string;
 }
 
 /** 这一拍某个人物自己的想法；记忆在账本 minds 里。 */
@@ -105,6 +107,8 @@ export interface BeatThought {
   did: string;
   /** 这一拍主动接过玩家递来的东西时，写清接过的东西；旧会话没有这一项。 */
   receives?: string;
+  /** 这一拍真的用到玩家手里/刚递来的东西时，写清物件名；旧会话没有这一项。 */
+  uses?: string;
   /** 这一拍已结算的连续步骤；旧会话和旧输出没有这一项。 */
   steps?: BeatStep[];
 }
@@ -1001,6 +1005,13 @@ function parseThought(raw: unknown, path: string): BeatThought | null {
     if (receives !== "") {
       thought.receives = receives;
     }
+    const uses =
+      typeof record.uses === "string"
+        ? record.uses.trim().slice(0, SESSION_LIMITS.mindEntry)
+        : "";
+    if (uses !== "") {
+      thought.uses = uses;
+    }
     const rawSteps = record.steps;
     if (Array.isArray(rawSteps)) {
       const steps: BeatStep[] = [];
@@ -1024,11 +1035,16 @@ function parseThought(raw: unknown, path: string): BeatThought | null {
           typeof step.receives === "string"
             ? step.receives.trim().slice(0, SESSION_LIMITS.mindEntry)
             : "";
+        const uses =
+          typeof step.uses === "string"
+            ? step.uses.trim().slice(0, SESSION_LIMITS.mindEntry)
+            : "";
         steps.push({
           action,
           line,
           boundary: step.boundary === true,
           ...(receives === "" ? {} : { receives }),
+          ...(uses === "" ? {} : { uses }),
         });
       }
       if (steps.length > 0) {

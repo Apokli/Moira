@@ -174,7 +174,7 @@ function groundedFact(rawFact: unknown, source: string): string {
 }
 
 export function emptyPlayerFacts(): PlayerFacts {
-  return { position: "", changes: [], handoffs: [] };
+  return { position: "", changes: [], handoffs: [], withdrawals: [] };
 }
 
 /**
@@ -285,6 +285,57 @@ export function parsePlayerFacts(raw: unknown, input: string): PlayerFacts {
         !facts.handoffs!.some(
           (handoff) =>
             normalizeForMatch(change.fact) === normalizeForMatch(handoff.fact),
+        ),
+    );
+  }
+
+  // 收回还没被接过的递出：只认原文和物件名都支撑的条目，不猜动词。
+  const withdrawalsRaw = record.withdrawals;
+  if (Array.isArray(withdrawalsRaw)) {
+    for (const item of withdrawalsRaw.slice(0, MAX_PLAYER_CHANGES)) {
+      if (typeof item !== "object" || item === null || Array.isArray(item)) {
+        continue;
+      }
+      const withdrawal = item as Record<string, unknown>;
+      const source = completeClause(input, withdrawal.source);
+      const fact = source === "" ? "" : groundedFact(withdrawal.fact, source);
+      const object =
+        typeof withdrawal.object === "string"
+          ? trimFact(withdrawal.object)
+          : "";
+      if (
+        withdrawal.actor !== "player" ||
+        withdrawal.happened !== true ||
+        source === "" ||
+        fact === "" ||
+        object === "" ||
+        normalize(object).length < 2 ||
+        !source.includes(object)
+      ) {
+        continue;
+      }
+      if (
+        facts.withdrawals!.some(
+          (entry) =>
+            normalizeForMatch(entry.fact) === normalizeForMatch(fact) &&
+            normalizeForMatch(entry.object) === normalizeForMatch(object),
+        )
+      ) {
+        continue;
+      }
+      facts.withdrawals!.push({ fact, source, object });
+    }
+  }
+  // 撤回只清待接交接，不等于玩家重新拿到东西；同一句写进 changes 的动作不落地。
+  if (facts.withdrawals!.length > 0) {
+    facts.changes = facts.changes.filter(
+      (change) =>
+        !facts.withdrawals!.some(
+          (withdrawal) =>
+            normalizeForMatch(change.fact) ===
+              normalizeForMatch(withdrawal.fact) ||
+            (change.source !== undefined &&
+              change.source === withdrawal.source),
         ),
     );
   }
@@ -407,14 +458,18 @@ export function objectHeadOf(fact: string): string {
   return object.length >= 2 ? object.slice(-2) : "";
 }
 
-const STATE_TAIL = /^(?:在|还|仍|依旧|已经)/;
+const STATE_TAIL =
+  /^(?:在|还|仍|依旧|已经|正|是|的|了|着|被|由|跟|和|与|或|都|也|就|才|一边|并且|而且)/;
 const NEGATIVE_TAIL = /^(?:没有|没|未|不|别)/;
 const LOCATIVE_TAIL = /^[上下里中前后旁边面处]$/;
+/** 把/将/用/拿 后面的物件是动作对象；只认这几种结构，不按动词表扩。 */
+const OBJECT_MARKER_TAIL = /(?:把|将|用|拿)$/;
+const CLAUSE_SPLIT = /[，,；;。！？!?\n]/;
 
 /**
- * 人物这一步是不是要靠手里那件东西才能成立。
- * 只说「看着钥匙」「钥匙还在他手里」不算；「把钥匙插进锁孔」「用钥匙开门」
- * 「接过钥匙」这类才算。只看物件所在的小句，逗号后的另起动作不算在内。
+ * 人物这一步是不是要靠手里那件东西才能成立。按小句分别看，只认物件出现在
+ * 「把/将/用/拿 + 物件」或「物件 + 动作」这类结构里；只是看着、提到、位置状态、
+ * 否定都不算。没有这些结构时交给人物输出里的 uses / receives 明确声明。
  */
 export function dependsOnHeld(action: string, object: string): boolean {
   const original = trimFact(action);
@@ -426,41 +481,37 @@ export function dependsOnHeld(action: string, object: string): boolean {
   if (short !== "" && !keys.includes(short)) {
     keys.push(short);
   }
-  const propVerb = objectHeadOf(action) !== "";
-  for (const key of keys) {
-    if (key.length < 2) {
-      continue;
+  for (const clause of original
+    .split(CLAUSE_SPLIT)
+    .map((part) => part.trim())
+    .filter((part) => part !== "")) {
+    for (const key of keys) {
+      if (key.length < 2) {
+        continue;
+      }
+      let from = 0;
+      while (from <= clause.length) {
+        const index = clause.indexOf(key, from);
+        if (index < 0) {
+          break;
+        }
+        const before = clause.slice(0, index).trim();
+        const after = clause.slice(index + key.length).trim();
+        if (after !== "") {
+          if (
+            !LOCATIVE_TAIL.test(after) &&
+            !STATE_TAIL.test(after) &&
+            !NEGATIVE_TAIL.test(after) &&
+            (before === "" || OBJECT_MARKER_TAIL.test(before))
+          ) {
+            return true;
+          }
+        } else if (OBJECT_MARKER_TAIL.test(before)) {
+          return true;
+        }
+        from = index + key.length;
+      }
     }
-    const index = original.indexOf(key);
-    if (index < 0) {
-      continue;
-    }
-    const before = original.slice(0, index);
-    const clauseStart = Math.max(
-      before.lastIndexOf("，"),
-      before.lastIndexOf(","),
-      before.lastIndexOf("；"),
-      before.lastIndexOf(";"),
-      before.lastIndexOf("。"),
-      before.lastIndexOf("！"),
-      before.lastIndexOf("？"),
-      before.lastIndexOf("!"),
-      before.lastIndexOf("?"),
-      before.lastIndexOf("\n"),
-    );
-    const clauseBefore = before.slice(clauseStart + 1).trim();
-    const after = original.slice(index + key.length);
-    const tail = (after.split(/[，,；;。！？!?\n]/)[0] ?? "").trim();
-    if (tail === "" || LOCATIVE_TAIL.test(tail)) {
-      return propVerb;
-    }
-    if (STATE_TAIL.test(tail) || NEGATIVE_TAIL.test(tail)) {
-      return false;
-    }
-    if (clauseBefore === "" || /[把将用]$/.test(clauseBefore)) {
-      return true;
-    }
-    return propVerb;
   }
   return false;
 }

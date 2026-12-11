@@ -29,14 +29,14 @@ import type {
   WriterOutput,
 } from "@/lib/llm/agents/types";
 import { pickProtagonist } from "@/lib/llm/agents/shared";
-import { resolveBeat } from "@/lib/llm/agents/resolve";
+import { pendingOffersFor, resolveBeat } from "@/lib/llm/agents/resolve";
 import {
   buildBeatStage,
   type ResolvedBeat,
 } from "@/lib/llm/agents/stageState";
 
 export { buildStage } from "@/lib/llm/agents/stageState";
-export { resolveBeat } from "@/lib/llm/agents/resolve";
+export { pendingOffersFor, resolveBeat } from "@/lib/llm/agents/resolve";
 
 export interface TurnInputV2 {
   bible: WorldBible;
@@ -172,6 +172,7 @@ export async function generateTurnV2(
 
   if (provider === "mock") {
     const director = buildMockDirector(toDirectorInput(input));
+    const pendingOffers = pendingOffersFor(input, director);
     const thoughts: Record<string, MindBeat> = {};
     const mindIds = director.present.filter(
       (id) => id !== protagonist?.id,
@@ -193,6 +194,7 @@ export async function generateTurnV2(
         clock: director.clock,
         place: director.place,
         time: director.time,
+        pendingOffers,
       };
       thoughts[id] = buildMockMind(characterInput);
     }
@@ -243,6 +245,7 @@ export async function generateTurnV2(
   }
   const directorMs = Date.now() - directorStart;
 
+  const pendingOffers = pendingOffersFor(input, director);
   const mindsStart = Date.now();
   const mindIds = director.present.filter((id) => id !== protagonist?.id);
   const thoughts: Record<string, MindBeat> = {};
@@ -263,6 +266,7 @@ export async function generateTurnV2(
         clock: director.clock,
         place: director.place,
         time: director.time,
+        pendingOffers,
       };
       const result = await runCharacterMind(characterInput);
       return { id, value: result.value, attempts: result.attempts };
