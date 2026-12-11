@@ -85,6 +85,12 @@ export interface LedgerV2 {
   recap: string[];
   clock: ClockItem[];
   minds: Record<string, Mind>;
+  /**
+   * 玩家写给当前这一场戏的指导（「导演：」那一行）。
+   * 只是给导演/人物/执笔的场外排法，不是剧情、台词或主角动作；
+   * 换场或快进后清空。旧存档没有这一项。
+   */
+  direction?: string;
 }
 
 /** 这一拍某个人物自己已经结算的一步；旧会话没有这一项。 */
@@ -125,6 +131,8 @@ export interface SessionScene {
   hint?: string;
   /** 这一场是「快进到下一个场景」生成的；旧会话没有这个字段。 */
   advance?: boolean;
+  /** 这一回合玩家新写下的场景指导；只用于撤回时还原，不进入正文。 */
+  direction?: string;
   /** 这一拍在场人物的想法，只读展示用。 */
   thoughts?: Record<string, BeatThought>;
 }
@@ -158,6 +166,8 @@ export const SESSION_LIMITS = {
   owes: 8,
   rules: 24,
   inputChars: 200,
+  /** 场景指导沿用玩家输入上限，不另开更大的口子。 */
+  directionChars: 200,
   cast: 8,
   hint: 90,
   mindEntry: 30,
@@ -687,6 +697,12 @@ export function parseLedgerV2(raw: unknown, bible: WorldBible): LedgerV2 {
     }
   }
 
+  // 旧 v2 存档没有 direction；坏值/超长按缺失或上限处理，不拖垮整份账本。
+  const direction =
+    typeof record.direction === "string"
+      ? record.direction.trim().slice(0, SESSION_LIMITS.directionChars)
+      : "";
+
   return {
     place: readString(record.place ?? "", "ledger.place", {
       allowEmpty: true,
@@ -699,6 +715,7 @@ export function parseLedgerV2(raw: unknown, bible: WorldBible): LedgerV2 {
     recap,
     clock,
     minds,
+    ...(direction === "" ? {} : { direction }),
   };
 }
 
@@ -1089,6 +1106,15 @@ export function parseSession(raw: unknown): GameSession {
         allowEmpty: true,
         max: SESSION_LIMITS.inputChars,
       });
+    }
+    // 场景指导只用于撤回时还原输入；旧场景没有这一项。
+    if (
+      typeof sceneRecord.direction === "string" &&
+      sceneRecord.direction.trim() !== ""
+    ) {
+      scene.direction = sceneRecord.direction
+        .trim()
+        .slice(0, SESSION_LIMITS.directionChars);
     }
     const hint = readHint(sceneRecord.hint);
     if (hint !== undefined) {

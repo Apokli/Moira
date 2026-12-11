@@ -1,4 +1,4 @@
-import type { LedgerV2, Mind } from "@/lib/session";
+import { SESSION_LIMITS, type LedgerV2, type Mind } from "@/lib/session";
 import type { WorldBible } from "@/lib/world";
 import { resolveProvider, type ProviderName } from "@/lib/llm/provider";
 import {
@@ -51,6 +51,11 @@ export interface TurnInputV2 {
    * 当前 input 优先；快进/空继续时才会用到它。旧调用方可以不给。
    */
   playerAnchor?: string;
+  /**
+   * 这一拍生效的场景指导。只是场外排法，不是玩家动作、台词或同意；
+   * 旧调用方不给时沿用账本里的指导，快进时由 API 层传空。
+   */
+  direction?: string;
 }
 
 export interface TurnResultV2 {
@@ -96,7 +101,19 @@ function toDirectorInput(input: TurnInputV2): DirectorInput {
     recent: input.recent,
     input: input.input,
     advance: input.advance ?? false,
+    direction: effectiveDirection(input),
   };
+}
+
+/** 快进一律清空；未显式给出方向时沿用账本里的这一场指导。 */
+function effectiveDirection(input: TurnInputV2): string {
+  if (input.advance === true) {
+    return "";
+  }
+  if (input.direction !== undefined) {
+    return input.direction.trim();
+  }
+  return (input.ledger.direction ?? "").trim();
 }
 
 function toWriterInput(
@@ -124,6 +141,7 @@ function toWriterInput(
       input.advance ?? false,
       input.playerAnchor,
     ),
+    direction: effectiveDirection(input),
   };
 }
 
@@ -157,6 +175,9 @@ export function buildNextLedger(
   for (const [id, thought] of Object.entries(resolution.thoughts)) {
     minds[id] = thought.memory;
   }
+  const direction = resolution.moved
+    ? ""
+    : effectiveDirection(input).trim().slice(0, SESSION_LIMITS.directionChars);
   return {
     place: director.place.trim() === "" ? input.ledger.place : director.place,
     time: director.time.trim() === "" ? input.ledger.time : director.time,
@@ -167,6 +188,8 @@ export function buildNextLedger(
     recap: buildRecap(writer.paragraphs),
     clock: director.clock.slice(0, 3),
     minds,
+    // 指导只属于当前这一场：真正换场/快进后清空，场景内挪位置仍保留。
+    ...(direction === "" ? {} : { direction }),
   };
 }
 
@@ -207,6 +230,7 @@ export async function generateTurnV2(
         place: director.place,
         time: director.time,
         pendingOffers,
+        direction: effectiveDirection(input),
       };
       thoughts[id] = buildMockMind(characterInput);
     }
@@ -279,6 +303,7 @@ export async function generateTurnV2(
         place: director.place,
         time: director.time,
         pendingOffers,
+        direction: effectiveDirection(input),
       };
       const result = await runCharacterMind(characterInput);
       return { id, value: result.value, attempts: result.attempts };

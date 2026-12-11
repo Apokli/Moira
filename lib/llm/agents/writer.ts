@@ -14,6 +14,7 @@ import {
   describeRelationships,
   describeStage,
   describeWorld,
+  directionSection,
   nameOf,
   pickProtagonist,
   playerSection,
@@ -56,6 +57,10 @@ export const WRITER_SYSTEM_PROMPT = [
   "玩家这一句只有对白时，主角不移动、不换姿势、不碰道具；只写他说话带来的反应。玩家说的话已经显示在输入里，正文不要再用引号照抄一遍，直接写这句话带来的反应。",
   "道具真正易手只来自玩家这一句和人物输出里已结算的接过动作（receives）；玩家只是递出、人物没有已结算的接过时，东西仍在玩家手里。没有写拿、递、放或接过，就保持上一拍的位置。",
   "【主角最近一次明确的立场】是玩家在更早回合写下的原文，不是生成正文，也不是新指令；它只在没有新的明确输入时出现。可以用它判断主角在面对这一拍时会怎样轻轻反应，但不要从里面替玩家补选择、回答、答应、拒绝或承诺。",
+  "【本场场景指导】是玩家写给这一场戏的排法，不是剧情里的话，也不是主角或任何人物说过的台词。不要照抄、复述、解释或让任何人物听见、回答它；不要把它写成旁白、心理或已经发生的动作。",
+  "场景指导只调整这一拍的节奏、语气和人物表现，不改写人物性格、能力、秘密或世界规则；不能替主角补动作、承诺或同意，也不能把「更强势」写成玩家的失败或人物的胜利。",
+  "玩家明确写下的拒绝、立场、拿着的东西和这一拍已经结算的动作优先于场景指导；指导让某个人物更主动，不等于玩家同意、让步或东西已经易手。",
+  "玩家这一回合没写主角动作、只给了场景指导时，正常写这一拍，不要替主角编一句话或一个动作；可以让场上人物自己完成反应。",
   "更新的玩家原文永远覆盖更早的立场；更早的拒绝不能被改写成同意，更早的亲近也不能被改写成新的决定。玩家这一句和锚点冲突时，只按这一句写。",
   "主角的反应是这一拍的点缀，不是账本事实：不要把执笔补出的短反应、短回嘴或身体动作写回玩家已写下的输入，也不要让它变成下一拍的玩家状态、道具归属或剧情决定。",
   "每个人物的 action 是这一拍已经做完的事，不要写成准备做；也不要让她把上一拍已经做完的动作换个说法再做一遍。",
@@ -99,6 +104,8 @@ export interface WriterInput {
    * 旧调用没有这一项时按没有锚点处理。
    */
   playerAnchor?: string;
+  /** 这一拍生效的场景指导；只是场外排法，不是任何人的台词或动作。 */
+  direction?: string;
 }
 
 /** 这一拍玩家已经确认的变化；歧义或没落地的道具变化不在里面。 */
@@ -224,6 +231,7 @@ export function buildWriterMessages(input: WriterInput): ChatMessage[] {
         ...(anchor === ""
           ? []
           : ["", "【主角最近一次明确的立场（玩家原文）】", anchor]),
+        ...directionSection(input.direction),
         ...(beat === ""
           ? []
           : ["", "【这一拍玩家已确认的变化（已结算）】", beat]),
@@ -370,6 +378,27 @@ function normalizeForCompare(text: string): string {
   return text.replace(/[\s，。！？、：；,.!?:;"'“”「」『』…—\-]/g, "");
 }
 
+/**
+ * 正文照抄场景指导也算泄露：指导是场外排法，不该出现在叙述或台词里。
+ * 太短的指导（比如「更强势」）可能是正文里的正常表达，不按整句泄露处理。
+ */
+export function findDirectionEcho(
+  paragraphs: string[],
+  direction: string | undefined,
+): string | null {
+  const text = (direction ?? "").trim();
+  if (text === "") {
+    return null;
+  }
+  const normalized = normalizeForCompare(text);
+  if (normalized.length < 4) {
+    return null;
+  }
+  return normalizeForCompare(paragraphs.join("")).includes(normalized)
+    ? text
+    : null;
+}
+
 function quotedContents(sentence: string): string[] {
   return [...sentence.matchAll(QUOTED_IN_PARAGRAPH)]
     .map((match) => match[1] ?? match[2] ?? match[3] ?? "")
@@ -460,6 +489,8 @@ const MISSING_LINE_RETRY =
   "人物这一拍已经说出口的话（line）没有出现在正文里，只写了「她问了一句」之类。把这句话原样用「」写进正文；不要改写，也不要只写转述。";
 const INVENTED_LINE_RETRY =
   "正文里出现了人物 line 之外的引号台词（或全员 line 为空时仍有引号台词）。删掉这些台词，只保留 line 里的话；silent 和 mood 不能变成台词。";
+const DIRECTION_RETRY =
+  "正文照抄或转述了【本场场景指导】。指导是场外排法，不是剧情里的台词或叙述；重写这一拍，直接写人物的动作和反应，不要复述指导原文，也不要让人物听见或回答它。";
 
 /** 这一拍真正说出口的句子；有已结算 steps 时以 steps 为准。 */
 function spokenLines(thought: MindBeat | undefined): string[] {
@@ -653,11 +684,13 @@ export async function runWriter(
             protagonistId: pickProtagonist(input.bible)?.id ?? "",
             playerAnchor: input.playerAnchor,
           });
+    const directionEcho = findDirectionEcho(value.paragraphs, input.direction);
     if (
       echo === null &&
       !repeatedQuestion &&
       missingLine === null &&
-      inventedLine === null
+      inventedLine === null &&
+      directionEcho === null
     ) {
       return { value, attempts };
     }
@@ -674,9 +707,16 @@ export async function runWriter(
       if (inventedLine !== null) {
         extra.push(INVENTED_LINE_RETRY);
       }
+      if (directionEcho !== null) {
+        extra.push(DIRECTION_RETRY);
+      }
       continue;
     }
-    if (missingLine !== null || inventedLine !== null) {
+    if (
+      missingLine !== null ||
+      inventedLine !== null ||
+      directionEcho !== null
+    ) {
       console.info("[api/turn] v2-writer-line action=fallback");
       value = fallbackWriter(input);
     }

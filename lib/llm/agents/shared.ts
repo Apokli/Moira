@@ -208,7 +208,29 @@ export function playerSection(input: string, advance: boolean): string {
       "玩家没有写动作。把当前这一场收尾，跳到下一个场景：换地点、换时间或两者都换。新场景开场就是已经在发生的事，不要写「过了一段时间」「几天后」。",
     ].join("\n");
   }
+  if (input.trim() === "") {
+    return [
+      "【玩家这一句】",
+      "（这一回合玩家没有写主角的动作或台词，只给了场景指导；不要替主角补动作、台词、决定，也不要把指导当成他说的话。）",
+    ].join("\n");
+  }
   return ["【玩家这一句】", input].join("\n");
+}
+
+/**
+ * 玩家写给当前这一场戏的排法。它只给导演/人物/执笔当场外参考：
+ * 不是剧情里的话，不是主角动作，也不是同意/拒绝/已经发生的事。
+ */
+export function directionSection(direction: string | undefined): string[] {
+  const text = (direction ?? "").trim();
+  if (text === "") {
+    return [];
+  }
+  return [
+    "",
+    "【本场场景指导（玩家写给这一场戏的排法，不是剧情里的话）】",
+    text,
+  ];
 }
 
 export function previousSceneText(recent: string[][]): string {

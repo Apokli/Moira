@@ -23,6 +23,10 @@ import {
   type SessionScene,
 } from "@/lib/session";
 import { selectPlayerAnchor } from "@/lib/llm/agents/playerAnchor";
+import {
+  parseTurnInput,
+  restoreTurnInput,
+} from "@/lib/llm/agents/playerInput";
 import { suppressEnding } from "@/lib/story-ending-policy";
 
 interface SessionPlayerProps {
@@ -178,13 +182,18 @@ export default function SessionPlayer({
 
     setError(null);
     setSession(validated);
-    setInput(scene.action ?? "");
+    // 撤回后把这回合写过的两条通道放回输入框：主角动作和导演指导都还原。
+    setInput(restoreTurnInput(scene));
     setFocusTick((tick) => tick + 1);
   }
 
   async function sendTurn(advance: boolean) {
-    const text = input.trim();
-    if (sending || finished || (!advance && text === "")) {
+    const parsed = parseTurnInput(input);
+    const text = parsed.player;
+    const direction = parsed.direction;
+    // 方向句也能单独提交：没有主角动作时仍走普通同场一拍，不伪造动作。
+    const hasContent = text !== "" || direction !== "";
+    if (sending || finished || (!advance && !hasContent)) {
       return;
     }
 
@@ -195,6 +204,7 @@ export default function SessionPlayer({
     const writerTimer = window.setTimeout(() => setPhase("在写"), 8000);
 
     // 从真实 scenes 里找玩家最近一次明确表态；当前输入优先，快进不当成新立场。
+    // 指导不是主角动作，不能进入锚点。
     const playerAnchor = selectPlayerAnchor(
       session.scenes,
       text,
@@ -219,6 +229,7 @@ export default function SessionPlayer({
                 ledger: session.ledger,
                 recent: lastScenes(session, 3),
                 input: text,
+                ...(direction === "" ? {} : { direction }),
                 ...(playerAnchor === "" ? {} : { playerAnchor }),
               },
         ),
@@ -272,7 +283,12 @@ export default function SessionPlayer({
             ledger: cloneLedgerV2(ledger),
             ...(hintText === undefined ? {} : { hint: hintText }),
             ...(thoughts === undefined ? {} : { thoughts }),
-            ...(advance ? { action: "", advance: true } : { action: text }),
+            ...(advance
+              ? { action: "", advance: true }
+              : {
+                  action: text,
+                  ...(direction === "" ? {} : { direction }),
+                }),
           },
         ],
         ended: endingText !== null,
@@ -412,7 +428,9 @@ export default function SessionPlayer({
                     <p key={paragraphIndex}>{paragraph}</p>
                   ))}
                 </div>
-                {scene.advance && !scene.action && canWithdraw(index) ? (
+                {(scene.advance || scene.direction) &&
+                !scene.action &&
+                canWithdraw(index) ? (
                   <div className="mt-4 flex justify-end">
                     <button
                       type="button"

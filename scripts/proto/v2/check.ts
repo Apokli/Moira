@@ -15,6 +15,7 @@ import {
 import {
   buildWriterMessages,
   fallbackWriter,
+  findDirectionEcho,
   findInventedLine,
   findMissingLine,
   stripProtagonistInvention,
@@ -25,6 +26,11 @@ import {
   resolvePlayerAnchor,
   selectPlayerAnchor,
 } from "../../../lib/llm/agents/playerAnchor";
+import {
+  parseTurnInput,
+  resolveTurnInput,
+  restoreTurnInput,
+} from "../../../lib/llm/agents/playerInput";
 import {
   buildCharacterMessages,
   CHARACTER_SYSTEM_PROMPT,
@@ -43,6 +49,7 @@ import {
   recentEndsWithQuestion,
 } from "../../../lib/llm/agents/echo";
 import {
+  SESSION_LIMITS,
   cloneLedgerV2,
   emptyLedgerV2,
   parseLedgerV2,
@@ -4344,6 +4351,478 @@ async function main(): Promise<void> {
     ) === null
   ) {
     fail("有锚点时别人的新台词没有被拦下");
+  }
+
+  // 导演 / 主角 两条通道：没有前缀的输入仍是主角动作；明确前缀才拆开。
+  const plainInput = parseTurnInput("我退到一旁，继续看。");
+  if (
+    plainInput.player !== "我退到一旁，继续看。" ||
+    plainInput.direction !== "" ||
+    plainInput.hasExplicitPrefix
+  ) {
+    fail("无前缀输入没有保持为普通主角动作");
+  }
+
+  const mixedInput = parseTurnInput(
+    "导演：让她更主动一点，但别逼他回答。\n主角：我走到垫子边，没接话。",
+  );
+  if (
+    mixedInput.direction !== "让她更主动一点，但别逼他回答。" ||
+    mixedInput.player !== "我走到垫子边，没接话。" ||
+    mixedInput.player.includes("导演") ||
+    mixedInput.direction.includes("我走到垫子边")
+  ) {
+    fail("混合输入没有把导演指导和主角动作分开");
+  }
+
+  const asciiColon = parseTurnInput("导演: 让她先开口\n主角: 我站着没动。");
+  if (
+    asciiColon.direction !== "让她先开口" ||
+    asciiColon.player !== "我站着没动。"
+  ) {
+    fail("ASCII 冒号的前缀没有被识别");
+  }
+
+  const unprefixedThenDirection = parseTurnInput(
+    "我站着没动。\n导演：让她先开口。",
+  );
+  if (
+    unprefixedThenDirection.player !== "我站着没动。" ||
+    unprefixedThenDirection.direction !== "让她先开口。"
+  ) {
+    fail("无前缀首行没有留在主角动作里，或后置导演行漏掉了");
+  }
+
+  const directionContinuation = parseTurnInput(
+    "导演：让她更主动一点，\n别急着收。",
+  );
+  if (directionContinuation.direction !== "让她更主动一点，\n别急着收。") {
+    fail("导演指导的续行没有接在同一块里");
+  }
+
+  const directionOnly = resolveTurnInput({
+    rawInput: "导演：让她更主动一点。",
+  });
+  if (
+    directionOnly.player !== "" ||
+    directionOnly.direction !== "让她更主动一点。" ||
+    !directionOnly.allowEmptyPlayer
+  ) {
+    fail("只有导演指导的输入没有走普通同场一拍");
+  }
+
+  const inheritedDirection = resolveTurnInput({
+    rawInput: "主角：我站着没动。",
+    ledgerDirection: "让她更主动一点。",
+  });
+  if (
+    inheritedDirection.player !== "我站着没动。" ||
+    inheritedDirection.direction !== "让她更主动一点。" ||
+    inheritedDirection.newDirection !== ""
+  ) {
+    fail("同场普通回合没有继承上一拍的场景指导");
+  }
+
+  const replacedDirection = resolveTurnInput({
+    rawInput: "导演：这一拍先让她后退半步。",
+    ledgerDirection: "让她更主动一点。",
+  });
+  if (replacedDirection.direction !== "这一拍先让她后退半步。") {
+    fail("新的场景指导没有替换旧的");
+  }
+
+  const clearedDirection = resolveTurnInput({
+    rawInput: "导演：让她更主动一点。",
+    ledgerDirection: "旧指导",
+    advance: true,
+  });
+  if (clearedDirection.direction !== "") {
+    fail("快进没有清掉场景指导");
+  }
+
+  const legacySystemInput = parseTurnInput("【系统】继续");
+  if (
+    legacySystemInput.player !== "【系统】继续" ||
+    legacySystemInput.direction !== ""
+  ) {
+    fail("旧调用方的系统占位被改写成了场景指导或空输入");
+  }
+
+  // 指导不进入锚点、动作抽取或结算；混合回合只把「主角：」部分当动作。
+  const mixedResolved = resolveTurnInput({
+    rawInput: "导演：让她更主动。\n主角：我退到一旁。",
+    ledgerDirection: "旧指导",
+  });
+  if (
+    resolvePlayerAnchor(
+      mixedResolved.player,
+      false,
+      "让她更主动。",
+    ) !== "我退到一旁。"
+  ) {
+    fail("场景指导进入了主角锚点或动作抽取");
+  }
+
+  const refusalDirection = "让她更强硬地继续，别管他说什么。";
+  const refusalLedger = cloneLedgerV2(stageLedger);
+  refusalLedger.direction = refusalDirection;
+  const refusalResolution = resolveBeat(
+    { bible, ledger: refusalLedger, input: "我拒绝，把手收回来。" },
+    playerDirector("", []),
+    stageThoughts,
+  );
+  if (
+    refusalResolution.moved ||
+    refusalResolution.player.position !== "" ||
+    refusalResolution.player.changes.length !== 0 ||
+    refusalResolution.handoffs.length !== 0
+  ) {
+    fail("继承的场景指导改写了玩家明确的拒绝/归属");
+  }
+
+  // 同场普通回合沿用指导；新指导替换；快进和真正换场清空；场景内挪位置保留。
+  const directionText = "让她更主动一点，但别逼他回答。";
+  const directionLedger = cloneLedgerV2(stageLedger);
+  directionLedger.place = "训练馆";
+  directionLedger.time = "傍晚";
+  directionLedger.direction = directionText;
+
+  const inheritedTurn = await generateTurnV2({
+    bible,
+    ledger: cloneLedgerV2(directionLedger),
+    recent: [],
+    input: "我站着没动。",
+  });
+  if (
+    inheritedTurn.ledger.direction !== directionText ||
+    inheritedTurn.ledger.place !== "训练馆"
+  ) {
+    fail("未显式给 direction 的普通回合没有沿用账本里的场景指导");
+  }
+
+  const directionOnlyTurn = await generateTurnV2({
+    bible,
+    ledger: cloneLedgerV2(directionLedger),
+    recent: [],
+    input: "",
+    direction: directionText,
+  });
+  if (
+    directionOnlyTurn.ledger.place !== "训练馆" ||
+    directionOnlyTurn.ledger.time !== "傍晚" ||
+    directionOnlyTurn.ledger.direction !== directionText
+  ) {
+    fail("只有场景指导的回合没有留在同一场");
+  }
+  if (
+    directionOnlyTurn.paragraphs.some(
+      (paragraph) =>
+        paragraph.includes("林岸的话") ||
+        paragraph.includes(directionText),
+    ) ||
+    findDirectionEcho(directionOnlyTurn.paragraphs, directionText) !== null
+  ) {
+    fail("只有场景指导的回合替主角补了动作，或把指导写进了正文");
+  }
+
+  const replacedTurn = await generateTurnV2({
+    bible,
+    ledger: cloneLedgerV2(directionLedger),
+    recent: [],
+    input: "",
+    direction: "这一拍先让她后退半步。",
+  });
+  if (replacedTurn.ledger.direction !== "这一拍先让她后退半步。") {
+    fail("新的场景指导没有替换账本里的旧指导");
+  }
+
+  const advancedTurn = await generateTurnV2({
+    bible,
+    ledger: cloneLedgerV2(directionLedger),
+    recent: [],
+    input: "",
+    advance: true,
+  });
+  if (
+    advancedTurn.ledger.direction !== undefined ||
+    advancedTurn.ledger.place === "训练馆"
+  ) {
+    fail("快进没有清掉场景指导，或没有真正换场");
+  }
+
+  const samePlaceResolution = resolveBeat(
+    { bible, ledger: directionLedger, input: "我在垫子边挪了半步。" },
+    playerDirector("站在垫子边"),
+    stageThoughts,
+  );
+  const samePlaceLedger = buildNextLedger(
+    {
+      bible,
+      ledger: directionLedger,
+      recent: [],
+      input: "我在垫子边挪了半步。",
+    },
+    playerDirector("站在垫子边"),
+    { paragraphs: ["他把重心换了换。"], hint: "", ending: null },
+    samePlaceResolution,
+    buildStage(
+      { bible, ledger: directionLedger, input: "我在垫子边挪了半步。" },
+      playerDirector("站在垫子边"),
+      samePlaceResolution,
+    ),
+  );
+  if (samePlaceLedger.direction !== directionText) {
+    fail("同一场里挪位置把场景指导清掉了");
+  }
+
+  const movingDirector: DirectorOutput = {
+    ...stageDirector,
+    place: "楼梯间",
+    time: "傍晚",
+  };
+  const moveInput = "我推门走到楼梯间。";
+  const sceneMoveResolution = resolveBeat(
+    { bible, ledger: directionLedger, input: moveInput },
+    movingDirector,
+    stageThoughts,
+  );
+  if (!sceneMoveResolution.moved) {
+    fail("换场没有被识别为移动");
+  }
+  const movedLedger = buildNextLedger(
+    { bible, ledger: directionLedger, recent: [], input: moveInput },
+    movingDirector,
+    { paragraphs: ["他走到楼梯间。"], hint: "", ending: null },
+    sceneMoveResolution,
+    buildStage(
+      { bible, ledger: directionLedger, input: moveInput },
+      movingDirector,
+      sceneMoveResolution,
+    ),
+  );
+  if (movedLedger.direction !== undefined) {
+    fail("真正换场后场景指导还留着");
+  }
+
+  // 导演/人物/执笔都收到独立的场外指导；玩家动作位置里不重复塞指导。
+  const promptLedger = cloneLedgerV2(directionLedger);
+  const directorUser = buildDirectorMessages({
+    bible,
+    ledger: promptLedger,
+    recent: [],
+    input: "",
+    advance: false,
+    direction: directionText,
+  })[1]?.content;
+  if (
+    typeof directorUser !== "string" ||
+    !directorUser.includes("【本场场景指导") ||
+    directorUser.split(directionText).length - 1 !== 1
+  ) {
+    fail("导演提示没有把场景指导作为独立的场外上下文");
+  }
+  if (
+    !DIRECTOR_SYSTEM_PROMPT.includes("不要替主角安排动作") ||
+    !DIRECTOR_SYSTEM_PROMPT.includes("不是剧情里的台词")
+  ) {
+    fail("导演提示词没有说明指导不是台词、也不替主角安排动作");
+  }
+
+  const n1 = bible.characters[1];
+  if (n1 === undefined) {
+    fail("检查用世界缺少周雾");
+  }
+  const characterUser = buildCharacterMessages({
+    bible,
+    ledger: promptLedger,
+    recent: [],
+    input: "",
+    character: n1,
+    protagonist: bible.characters[0] ?? null,
+    cue: "",
+    clock: [],
+    place: "训练馆",
+    time: "傍晚",
+    direction: directionText,
+  })[1]?.content;
+  if (
+    typeof characterUser !== "string" ||
+    !characterUser.includes("【本场场景指导") ||
+    characterUser.split(directionText).length - 1 !== 1 ||
+    !characterUser.includes("不要替主角补动作")
+  ) {
+    fail("人物提示没有把场景指导作为独立的场外上下文");
+  }
+  if (
+    !CHARACTER_SYSTEM_PROMPT.includes("不要让任何人物听见") ||
+    !CHARACTER_SYSTEM_PROMPT.includes("越过玩家明确写下的拒绝")
+  ) {
+    fail("人物提示词没有说明指导不能被听见，也不能越过玩家的拒绝");
+  }
+
+  const directionWriter = buildWriterMessages({
+    bible,
+    ledger: promptLedger,
+    recent: [],
+    input: "",
+    advance: false,
+    director: stageDirector,
+    thoughts: stageThoughts,
+    present: ["p1", "n1"],
+    direction: directionText,
+  })[1]?.content;
+  if (
+    typeof directionWriter !== "string" ||
+    !directionWriter.includes("【本场场景指导") ||
+    directionWriter.split(directionText).length - 1 !== 1 ||
+    !directionWriter.includes("只给了场景指导")
+  ) {
+    fail("执笔提示没有把场景指导作为独立的场外上下文");
+  }
+  if (
+    !WRITER_SYSTEM_PROMPT.includes("不要照抄、复述、解释") ||
+    !WRITER_SYSTEM_PROMPT.includes("不是主角或任何人物说过的台词")
+  ) {
+    fail("执笔提示词没有禁止转述或让人物听见场景指导");
+  }
+
+  if (
+    findDirectionEcho(
+      ["她把「让她更主动一点，但别逼他回答」照做了一遍。"],
+      directionText,
+    ) === null
+  ) {
+    fail("正文照抄场景指导没有被识别");
+  }
+  if (findDirectionEcho(["她这一拍更主动了。"], "更主动") !== null) {
+    fail("过短的场景指导被过度当成正文泄露");
+  }
+
+  // 存档兼容：旧存档没有 direction；新字段经解析、落盘、再读都还在。
+  const directionSession = parseSession({
+    version: 2,
+    bible,
+    ledger: {
+      ...emptyLedgerV2(),
+      place: "训练馆",
+      time: "傍晚",
+      direction: directionText,
+    },
+    initialLedger: {
+      ...emptyLedgerV2(),
+      place: "训练馆",
+      time: "傍晚",
+    },
+    scenes: [
+      {
+        id: "opening",
+        paragraphs: ["开场。"],
+        ledger: {
+          ...emptyLedgerV2(),
+          place: "训练馆",
+          time: "傍晚",
+        },
+      },
+      {
+        id: "turn-1",
+        paragraphs: ["她往前一步。"],
+        action: "",
+        direction: directionText,
+        ledger: {
+          ...emptyLedgerV2(),
+          place: "训练馆",
+          time: "傍晚",
+          direction: directionText,
+        },
+      },
+    ],
+    ended: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+  if (
+    directionSession.ledger.direction !== directionText ||
+    directionSession.scenes[1]?.direction !== directionText
+  ) {
+    fail("场景指导没有随会话账本/场景一起解析");
+  }
+  const directionRoundTrip = parseSession(
+    JSON.parse(JSON.stringify(directionSession)),
+  );
+  if (
+    directionRoundTrip.ledger.direction !== directionText ||
+    directionRoundTrip.scenes[1]?.direction !== directionText
+  ) {
+    fail("场景指导在存档往返后丢了");
+  }
+
+  // 重新载入存档后，下一个普通回合仍沿用同场指导。
+  const afterReloadTurn = await generateTurnV2({
+    bible,
+    ledger: cloneLedgerV2(directionRoundTrip.ledger),
+    recent: [],
+    input: "我站着没动。",
+  });
+  if (afterReloadTurn.ledger.direction !== directionText) {
+    fail("重新载入存档后场景指导没有继续生效");
+  }
+
+  // 撤回时的输入还原：动作和指导都放回输入框，旧场景/快进仍为空。
+  if (
+    restoreTurnInput({ action: "", direction: directionText }) !==
+      `导演：${directionText}` ||
+    restoreTurnInput({
+      action: "我走到垫子边，没接话。",
+      direction: directionText,
+    }) !== `我走到垫子边，没接话。\n导演：${directionText}` ||
+    restoreTurnInput({ action: "我站着没动。" }) !== "我站着没动。" ||
+    restoreTurnInput({}) !== ""
+  ) {
+    fail("撤回时没有把主角动作/场景指导正确还原到输入框");
+  }
+
+  const legacyDirectionSession = parseSession({
+    version: 2,
+    bible,
+    ledger: {
+      ...emptyLedgerV2(),
+      place: "训练馆",
+      time: "傍晚",
+    },
+    scenes: [
+      {
+        id: "opening",
+        paragraphs: ["开场。"],
+        ledger: {
+          ...emptyLedgerV2(),
+          place: "训练馆",
+          time: "傍晚",
+        },
+      },
+      {
+        id: "turn-1",
+        paragraphs: ["她往前一步。"],
+        action: "我站着没动。",
+      },
+    ],
+    ended: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+  if (
+    legacyDirectionSession.ledger.direction !== undefined ||
+    legacyDirectionSession.scenes[1]?.direction !== undefined
+  ) {
+    fail("旧存档被强行塞进了一个场景指导");
+  }
+
+  const longDirection = "导".repeat(SESSION_LIMITS.directionChars + 20);
+  const cappedLedger = parseLedgerV2(
+    { ...emptyLedgerV2(), direction: longDirection },
+    bible,
+  );
+  if (cappedLedger.direction?.length !== SESSION_LIMITS.directionChars) {
+    fail("场景指导没有沿用既有的长度上限");
   }
 }
 

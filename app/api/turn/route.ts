@@ -4,6 +4,7 @@ import { attemptsOf, LlmError, playerMessage } from "@/lib/llm/errors";
 import { resolveProvider } from "@/lib/llm/provider";
 import { generateTurnV2 } from "@/lib/llm/agents/turn";
 import { resolvePlayerAnchor } from "@/lib/llm/agents/playerAnchor";
+import { resolveTurnInput } from "@/lib/llm/agents/playerInput";
 import {
   parseLedgerV2,
   PLAYER_ACTION_PREFIX,
@@ -139,13 +140,33 @@ export async function POST(request: Request) {
     return json({ error: RECENT_INVALID }, 400);
   }
 
-  let input = "";
+  if (record.input !== undefined && typeof record.input !== "string") {
+    return json({ error: INPUT_INVALID }, 400);
+  }
+  if (record.direction !== undefined && typeof record.direction !== "string") {
+    return json({ error: "direction 必须是字符串。" }, 400);
+  }
+
+  // 输入先拆成三条通道：主角动作、场景指导、系统占位。
+  // 只有主角动作能进入锚点、导演抽取和存档的 action；指导单独走场外上下文。
+  const resolved = resolveTurnInput({
+    rawInput: typeof record.input === "string" ? record.input : "",
+    explicitDirection:
+      typeof record.direction === "string" ? record.direction : undefined,
+    ledgerDirection: ledger.direction,
+    advance,
+  });
+  // 快进从来不带主角动作；旧调用方若同时发了 input，也按旧行为忽略。
+  const input = advance ? "" : resolved.player;
   if (!advance) {
-    if (typeof record.input !== "string") {
+    if (
+      input.length > SESSION_LIMITS.inputChars ||
+      resolved.newDirection.length > SESSION_LIMITS.directionChars
+    ) {
       return json({ error: INPUT_INVALID }, 400);
     }
-    input = record.input.trim();
-    if (input === "" || input.length > SESSION_LIMITS.inputChars) {
+    // 方向句只给指导、没有主角动作时，走普通同场一拍；不伪造动作，也不快进。
+    if (input === "" && !resolved.allowEmptyPlayer) {
       return json({ error: INPUT_INVALID }, 400);
     }
   }
@@ -171,6 +192,7 @@ export async function POST(request: Request) {
       input,
       advance,
       playerAnchor,
+      direction: resolved.direction,
     });
     console.info(
       `[api/turn] v2 provider=${result.provider} status=200 attempts=${result.attempts} minds=${Object.keys(result.thoughts).length} failures=${result.failures.length} ms=${result.timings.total} director=${result.timings.director} mindsMs=${result.timings.minds} writer=${result.timings.writer}${advanceNote}`,

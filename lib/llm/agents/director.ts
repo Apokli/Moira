@@ -9,6 +9,7 @@ import {
   describeRelationships,
   describeStage,
   describeWorld,
+  directionSection,
   nameOf,
   pickProtagonist,
   playerSection,
@@ -45,6 +46,9 @@ export const DIRECTOR_SYSTEM_PROMPT = [
   "主语省略、但上下文明确是主角自己做的（比如「起身退到旁边」）可以收；这时 source 要覆盖整句，让上下文足以看出是谁。拿不准就不收，宁可留空。",
   "player 没有可靠变化时给空：position 的 fact / source 都写空字符串，changes 给 []，handoffs 给 []，withdrawals 给 []。",
   "cue 不要要求人物向玩家提问，也不要要求玩家回答；这一拍可以只是看完、沉默、换个站姿、继续练。同一拍不要让所有在场人物都向玩家要一个答案。",
+  "【本场场景指导】是玩家写给这一场戏的排法，不是剧情里的台词，也不是玩家已经做过的动作。只用来决定这一拍的节奏、语气和人物表现，不要写进 place / time，也不要把它当成同意、拒绝或已经发生的事。",
+  "场景指导只调整这一场的表现，不改写人物性格、能力、秘密或世界规则，也不能替人物或主角写入新的动机。玩家明确写下的拒绝、立场、拿着的东西和已经做过的动作优先。",
+  "玩家这一回合没有写主角动作、只给了场景指导时，照常摆同一场：place / time 不变，不要换场，也不要替主角安排动作。",
   "clock 写 0–2 条会自己往前走的外部事件，比如「九点半熄灯」「三天后稽核组来查账」。",
   "offstage 写 0–3 条不在场但正在发生的事，留给提示用，比如「楼道里有人开始收摊」。",
   "不许写人物的动作、台词、心理，也不许写正文；你只排场面。",
@@ -57,6 +61,8 @@ export interface DirectorInput {
   recent: string[][];
   input: string;
   advance: boolean;
+  /** 这一拍生效的场景指导；只是场外排法，不是玩家动作。 */
+  direction?: string;
 }
 
 export function buildDirectorMessages(
@@ -103,6 +109,7 @@ export function buildDirectorMessages(
         "",
         "【最近三场原文】",
         recentText(input.recent),
+        ...directionSection(input.direction),
         "",
         playerSection(input.input, input.advance),
       ].join("\n"),

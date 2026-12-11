@@ -137,7 +137,11 @@ export function buildMockWriter(input: WriterInput): WriterOutput {
 
   return {
     paragraphs: [
-      `${protagonistName}的话落在${place}里。`,
+      input.advance
+        ? `${protagonistName}跟着场面换到了${place}。`
+        : input.input.trim() === ""
+          ? `场面在${place}里停了一拍。`
+          : `${protagonistName}的话落在${place}里。`,
       reactions.length === 0
         ? "对面的人没有立刻接话，只把目光落在他身上。"
         : reactions.join("。") + "。",
