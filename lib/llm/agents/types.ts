@@ -6,6 +6,20 @@ export interface Cue {
   cue: string;
 }
 
+/** 玩家这一句明确造成的道具位置/归属变化；source 是原文里的依据。 */
+export interface PlayerChange {
+  kind: "carry" | "prop";
+  fact: string;
+  source?: string;
+}
+
+/** 只收已经发生、看得见的玩家状态变化；没有把握时全空。 */
+export interface PlayerFacts {
+  position: string;
+  positionSource?: string;
+  changes: PlayerChange[];
+}
+
 export interface DirectorOutput {
   present: string[];
   place: string;
@@ -13,6 +27,8 @@ export interface DirectorOutput {
   cue: Cue[];
   clock: ClockItem[];
   offstage: string[];
+  /** 导演顺带从这一句里抽出的玩家状态变化；旧输出和失败时没有这一项。 */
+  player?: PlayerFacts;
 }
 
 export interface MindBeat extends BeatThought {

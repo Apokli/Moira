@@ -6,6 +6,7 @@
 import { generateOpening } from "../../../lib/llm/generate";
 import {
   buildStage,
+  buildWriterInput,
   generateTurnV2,
   resolveBeat,
 } from "../../../lib/llm/agents/turn";
@@ -23,7 +24,9 @@ import {
 import {
   buildDirectorMessages,
   DIRECTOR_SYSTEM_PROMPT,
+  parseDirectorOutput,
 } from "../../../lib/llm/agents/director";
+import { parsePlayerFacts } from "../../../lib/llm/agents/stageState";
 import {
   endsWithQuestion,
   findEchoKind,
@@ -168,27 +171,7 @@ async function main(): Promise<void> {
         fail(`第 ${turn} 回合 stage 条目超过 90 字`);
       }
     }
-    const playerFacts = result.ledger.stage.filter((entry) =>
-      entry.startsWith("玩家"),
-    );
-    if (turn === 1 && !playerFacts.some((entry) => entry.includes("外套"))) {
-      fail(`第 ${turn} 回合没有记住玩家搭外套`);
-    }
-    if (turn === 2 && !playerFacts.some((entry) => entry.includes("往前半步"))) {
-      fail(`第 ${turn} 回合没有更新玩家位置`);
-    }
-    if (
-      turn >= 3 &&
-      !playerFacts.some((entry) => entry.includes("往前半步"))
-    ) {
-      fail(`第 ${turn} 回合只有对白时没有沿用玩家位置`);
-    }
-    if (
-      turn >= 3 &&
-      !playerFacts.some((entry) => entry.includes("外套"))
-    ) {
-      fail(`第 ${turn} 回合没有沿用玩家放下的道具`);
-    }
+    // mock 导演不调用模型，也不猜玩家动作；玩家状态由下面的合成用例单独覆盖。
     if (result.ledger.stage.some((entry) => entry.startsWith("周雾：")) !== true) {
       fail(`第 ${turn} 回合没有记住周雾的可见状态`);
     }
@@ -424,6 +407,13 @@ async function main(): Promise<void> {
     clock: [],
     offstage: [],
   };
+  const playerDirector = (
+    position = "",
+    changes: Array<{ kind: "carry" | "prop"; fact: string }> = [],
+  ): DirectorOutput => ({
+    ...stageDirector,
+    player: { position, changes },
+  });
   const stageThoughts: Record<string, MindBeat> = {
     n1: {
       mood: "",
@@ -482,7 +472,13 @@ async function main(): Promise<void> {
   if (!carried.some((entry) => entry.includes("杠铃已归位"))) {
     fail("没有把人物这一拍的可见状态写进 stage");
   }
-  const moved = stageOf("我起身把12公斤哑铃放回架上，站在旁边看。");
+  const moved = stageOf(
+    "我起身把12公斤哑铃放回架上，站在旁边看。",
+    stageLedger,
+    playerDirector("站在旁边", [
+      { kind: "prop", fact: "把12公斤哑铃放回架上" },
+    ]),
+  );
   if (
     !moved.some(
       (entry) => entry.startsWith("玩家") && entry.includes("放回架"),
@@ -510,11 +506,21 @@ async function main(): Promise<void> {
   }
 
   // 省略「我」的姿态也要认；只把姿态小句写进位置，不把整句都写成事实。
-  const bare = stageOf("起身退到旁边。", seatedLedger);
+  const bare = stageOf(
+    "起身退到旁边。",
+    seatedLedger,
+    playerDirector("起身退到旁边"),
+  );
   if (!bare.some((entry) => entry.startsWith("玩家位置：") && entry.includes("退到旁边"))) {
     fail("省略主语的姿态没有更新玩家位置");
   }
-  const scoped = stageOf("我起身退到旁边，顺手拿起毛巾。");
+  const scoped = stageOf(
+    "我起身退到旁边，顺手拿起毛巾。",
+    stageLedger,
+    playerDirector("起身退到旁边", [
+      { kind: "carry", fact: "拿起毛巾" },
+    ]),
+  );
   const scopedPosition = scoped.find((entry) => entry.startsWith("玩家位置："));
   if (scopedPosition === undefined || !scopedPosition.includes("退到旁边") || scopedPosition.includes("毛巾")) {
     fail(`玩家位置把整句话都写成了事实：${scopedPosition ?? "（缺失）"}`);
@@ -552,6 +558,279 @@ async function main(): Promise<void> {
     fail("快进丢了玩家随身物");
   }
 
+  // 玩家变化只认导演给出的、带原文依据的条目；不从中文动词里猜。
+  const directorFor = (input: string) => ({
+    bible,
+    ledger: stageLedger,
+    recent: [] as string[][],
+    input,
+    advance: false,
+  });
+  const observed = parseDirectorOutput(
+    {
+      player: {
+        position: { fact: "坐下", source: "她坐下" },
+        changes: [],
+      },
+    },
+    directorFor("我看着她坐下。"),
+  );
+  if (observed.player?.position !== "") {
+    fail("观察 NPC 坐下被写成了玩家位置");
+  }
+  const observedItem = parseDirectorOutput(
+    {
+      player: {
+        position: { fact: "", source: "" },
+        changes: [
+          { kind: "carry", fact: "拿起哑铃", source: "她拿起哑铃" },
+        ],
+      },
+    },
+    directorFor("刚才她拿起哑铃的时候，我一句话也没说。"),
+  );
+  if (observedItem.player?.changes.length !== 0) {
+    fail("观察 NPC 拿起东西被写成了玩家道具");
+  }
+  const negatedModel = parseDirectorOutput(
+    {
+      player: {
+        position: { fact: "站起来", source: "没有站起来" },
+        changes: [],
+      },
+    },
+    directorFor("我没有站起来，只看着她。"),
+  );
+  if (negatedModel.player?.position !== "") {
+    fail("否定动作被写成了玩家位置");
+  }
+  const quotedModel = parseDirectorOutput(
+    {
+      player: {
+        position: { fact: "", source: "" },
+        changes: [
+          { kind: "carry", fact: "拿起水壶", source: "我拿起水壶" },
+        ],
+      },
+    },
+    directorFor("我说：「我拿起水壶。」"),
+  );
+  if (quotedModel.player?.changes.length !== 0) {
+    fail("对白里的假依据被写成了玩家道具");
+  }
+  const unsupportedModel = parseDirectorOutput(
+    {
+      player: {
+        position: { fact: "", source: "" },
+        changes: [
+          { kind: "carry", fact: "拿起水壶", source: "我拿起哑铃" },
+        ],
+      },
+    },
+    directorFor("我拿起水壶。"),
+  );
+  if (unsupportedModel.player?.changes.length !== 0) {
+    fail("source 对不上的变化没有被拒绝");
+  }
+  const explicitModel = parseDirectorOutput(
+    {
+      player: {
+        position: { fact: "起身退到旁边", source: "我起身退到旁边" },
+        changes: [
+          { kind: "carry", fact: "拿起毛巾", source: "拿起毛巾" },
+        ],
+      },
+    },
+    directorFor("我起身退到旁边，拿起毛巾。"),
+  );
+  if (
+    explicitModel.player?.position !== "起身退到旁边" ||
+    explicitModel.player?.changes[0]?.fact !== "拿起毛巾"
+  ) {
+    fail("明确写成主角的动作没有被收下");
+  }
+  const paraphrasedModel = parseDirectorOutput(
+    {
+      player: {
+        position: { fact: "坐在卧推凳边缘", source: "然后坐起来" },
+        changes: [],
+      },
+    },
+    directorFor("我躺在卧推凳上，把12公斤的哑铃举了几组，然后坐起来。"),
+  );
+  if (paraphrasedModel.player?.position !== "坐起来") {
+    fail("模型改写了 fact 时没有退回 source 里的原文动作");
+  }
+  const ambiguousSource = parseDirectorOutput(
+    {
+      player: {
+        position: { fact: "站在旁边", source: "我起身退到旁边，顺手拿起毛巾" },
+        changes: [],
+      },
+    },
+    directorFor("我起身退到旁边，顺手拿起毛巾。"),
+  );
+  if (ambiguousSource.player?.position !== "") {
+    fail("多动作 source 里改写的姿态没有被拒绝");
+  }
+  const observedWhole = parseDirectorOutput(
+    {
+      player: {
+        position: { fact: "站在卧推凳旁", source: "我看着她坐下" },
+        changes: [],
+      },
+    },
+    directorFor("我看着她坐下。"),
+  );
+  if (observedWhole.player?.position !== "") {
+    fail("整句 source 里混着 NPC 动作时仍写成了玩家位置");
+  }
+  const omittedSubject = parseDirectorOutput(
+    {
+      player: {
+        position: { fact: "起身退到旁边", source: "起身退到旁边" },
+        changes: [],
+      },
+    },
+    directorFor("起身退到旁边。"),
+  );
+  if (omittedSubject.player?.position !== "起身退到旁边") {
+    fail("上下文明确是主角的省略主语动作没有被收下");
+  }
+  const directFacts = parsePlayerFacts(
+    {
+      position: { fact: "起身退到旁边", source: "起身退到旁边" },
+      changes: [],
+    },
+    "起身退到旁边。",
+    bible,
+  );
+  if (directFacts.position !== "起身退到旁边") {
+    fail("parsePlayerFacts 没有收下明确的省略主语动作");
+  }
+
+  // 一条里两件东西：写入时分开收，读旧档时按「；」拆，放回一件不能丢另一件。
+  const emptyStage = cloneLedgerV2(stageLedger);
+  emptyStage.stage = [];
+  const twoAdded = stageOf(
+    "我拿起钥匙，又拿起水壶。",
+    emptyStage,
+    playerDirector("", [
+      { kind: "carry", fact: "拿起钥匙" },
+      { kind: "carry", fact: "拿起水壶" },
+    ]),
+  );
+  if (
+    !twoAdded.some(
+      (entry) => entry === "玩家随身：拿起钥匙；拿起水壶",
+    )
+  ) {
+    fail(`同一拍加两件东西没有被分开收下：${JSON.stringify(twoAdded)}`);
+  }
+  // 放不下时整件保留，不把一条事实从中间截成半件东西。
+  const longAdded = stageOf(
+    "",
+    emptyStage,
+    playerDirector("", [
+      { kind: "carry", fact: `拿起${"甲".repeat(50)}` },
+      { kind: "carry", fact: `拿起${"乙".repeat(50)}` },
+    ]),
+  );
+  const longCarry = longAdded.filter((entry) =>
+    entry.startsWith("玩家随身："),
+  );
+  if (
+    longCarry.length !== 1 ||
+    !longCarry[0]?.endsWith("甲".repeat(50)) ||
+    longCarry[0].includes("乙")
+  ) {
+    fail(`超长道具被从中间截断了：${JSON.stringify(longAdded)}`);
+  }
+  const addedLedger = cloneLedgerV2(emptyStage);
+  addedLedger.stage = twoAdded;
+  const legacyItems = cloneLedgerV2(stageLedger);
+  legacyItems.stage = ["玩家随身：拿起钥匙；拿起水壶"];
+
+  for (const [label, base] of [
+    ["新增", addedLedger],
+    ["旧档", legacyItems],
+  ] as const) {
+    const returnedOne = stageOf(
+      "我把水壶放回架上。",
+      base,
+      playerDirector("", [{ kind: "prop", fact: "把水壶放回架上" }]),
+    );
+    if (
+      !returnedOne.some((entry) => entry === "玩家随身：拿起钥匙") ||
+      !returnedOne.some(
+        (entry) => entry === "玩家道具：把水壶放回架上",
+      ) ||
+      returnedOne.some((entry) => entry.includes("拿起水壶"))
+    ) {
+      fail(
+        `${label}：放回水壶时没有保住钥匙：${JSON.stringify(returnedOne)}`,
+      );
+    }
+    const afterReturn = cloneLedgerV2(base);
+    afterReturn.stage = returnedOne;
+    const relocatedItems = stageOf(
+      "",
+      afterReturn,
+      { ...playerDirector(), place: "门外" },
+      stageThoughts,
+      true,
+    );
+    if (
+      !relocatedItems.some((entry) => entry === "玩家随身：拿起钥匙") ||
+      relocatedItems.some((entry) => entry.includes("水壶"))
+    ) {
+      fail(
+        `${label}：换场时没有只带走还拿着的那一件：${JSON.stringify(relocatedItems)}`,
+      );
+    }
+  }
+
+  // 换场时执笔拿到的也必须是清过场景后的 stage，而不是旧场面的位置/道具。
+  const oldSceneLedger = cloneLedgerV2(stageLedger);
+  oldSceneLedger.stage = [
+    "玩家位置：旧房间",
+    "玩家道具：旧桌上的杯子",
+    "玩家随身：钥匙",
+  ];
+  const moveDirector: DirectorOutput = {
+    ...playerDirector(),
+    place: "新房间",
+  };
+  const moveResolution = resolveOf(
+    "",
+    oldSceneLedger,
+    moveDirector,
+    stageThoughts,
+    true,
+  );
+  const moveWriter = buildWriterInput(
+    {
+      bible,
+      ledger: oldSceneLedger,
+      recent: [],
+      input: "",
+      advance: true,
+    },
+    moveDirector,
+    moveResolution,
+  );
+  if (
+    moveWriter.input.ledger.stage.some(
+      (entry) =>
+        entry.includes("旧房间") || entry.includes("旧桌上的杯子"),
+    ) ||
+    !moveWriter.input.ledger.stage.some(
+      (entry) => entry.includes("随身：钥匙"),
+    )
+  ) {
+    fail("换场时执笔仍拿到了旧场面的 stage");
+  }
+
   // 玩家这一句已经动了同一件东西时，人物候选动作在结算阶段就让位：
   // 执笔拿不到它，stage 也不断言它，只保留上一拍已经看见的状态。
   const conflictThoughts: Record<string, MindBeat> = {
@@ -569,7 +848,7 @@ async function main(): Promise<void> {
   const conflict = resolveOf(
     conflictInput,
     stageLedger,
-    stageDirector,
+    playerDirector("", [{ kind: "prop", fact: "把杠铃放回架上" }]),
     conflictThoughts,
   );
   if (conflict.dropped[0]?.reason !== "player-conflict") {
@@ -742,9 +1021,9 @@ async function main(): Promise<void> {
   }
   if (
     boundary.thoughts["n1"]?.memory.whereabouts !==
-    "把杠铃从架上取下，站在架前"
+    "把杠铃从架上取下"
   ) {
-    fail("边界之前已有结算动作时，whereabouts 没有保留她的结束位置");
+    fail("边界之前已有结算动作时，whereabouts 没有只保留已结算的动作");
   }
   const boundaryStage = buildStage(
     { bible, ledger: stageLedger, input: sequenceInput },
@@ -780,6 +1059,31 @@ async function main(): Promise<void> {
     boundaryWriter.includes("举到头顶")
   ) {
     fail("边界步骤或推测步骤仍出现在执笔上下文里");
+  }
+
+  // 边界后的 whereabouts 就算换了个说法，也不能把未发生的步骤写回记忆。
+  const leakingBoundary = resolveOf(
+    sequenceInput,
+    stageLedger,
+    stageDirector,
+    {
+      n1: {
+        ...stageThoughts["n1"]!,
+        steps: boundarySteps,
+        memory: {
+          ...stageThoughts["n1"]!.memory,
+          whereabouts: "杠铃已经递到玩家手里",
+        },
+      },
+    },
+  );
+  const leakedWhere = leakingBoundary.thoughts["n1"]?.memory.whereabouts ?? "";
+  if (
+    leakedWhere.includes("递") ||
+    leakedWhere.includes("玩家手里") ||
+    leakedWhere !== "把杠铃从架上取下"
+  ) {
+    fail(`边界后的 whereabouts 把未发生的步骤写回了记忆：${leakedWhere}`);
   }
 
   // 空结算的一拍：执笔上下文要明确说没有新动作/台词，不能用 want 补出来。
@@ -895,7 +1199,7 @@ async function main(): Promise<void> {
   const conflictSequence = resolveOf(
     "我把杠铃放回架上。",
     stageLedger,
-    stageDirector,
+    playerDirector("", [{ kind: "prop", fact: "把杠铃放回架上" }]),
     {
       n1: {
         ...stageThoughts["n1"]!,
@@ -1044,6 +1348,13 @@ async function main(): Promise<void> {
   }
   if (DIRECTOR_SYSTEM_PROMPT.includes("正在被什么打扰")) {
     fail("导演 cue 仍在要求重复上一拍的背景");
+  }
+  if (
+    !DIRECTOR_SYSTEM_PROMPT.includes("source 必须从【玩家这一句】原样截取") ||
+    !DIRECTOR_SYSTEM_PROMPT.includes("我看着她坐下") ||
+    !DIRECTOR_SYSTEM_PROMPT.includes("刚才她拿起哑铃的时候")
+  ) {
+    fail("导演提示没有写清玩家状态的原文依据和反例");
   }
   // 判重只作回归断言：同样的收尾句再出现，必须能被独立认出。
   if (

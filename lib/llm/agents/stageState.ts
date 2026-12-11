@@ -1,7 +1,14 @@
 import { SESSION_LIMITS, type LedgerV2 } from "@/lib/session";
 import type { WorldBible } from "@/lib/world";
-import type { DirectorOutput, MindBeat } from "@/lib/llm/agents/types";
+import type {
+  DirectorOutput,
+  MindBeat,
+  PlayerChange,
+  PlayerFacts,
+} from "@/lib/llm/agents/types";
 import { pickProtagonist } from "@/lib/llm/agents/shared";
+
+export type { PlayerChange, PlayerFacts } from "@/lib/llm/agents/types";
 
 /**
  * 一拍结束时可以写进 stage 的可见事实。
@@ -22,37 +29,10 @@ export const STAGE_LEGACY_PLAYER = "玩家：";
 const QUOTED = /「[^」]*」|“[^”]*”|『[^』]*』|‘[^’]*’/g;
 /** 只判断「有没有引号」，不带 g，避免 test() 移动 lastIndex。 */
 const HAS_QUOTE = /[「」“”『』‘’]/;
-const CLAUSE_SPLIT = /[，,；;。！？!?]+/;
-const LEADING_FILLER =
-  /^(?:然后|接着|随后|于是|又|便|就|才|先|再|跟着|当即|立刻|马上)+/;
-const SUBJECT = /^(?:我|我们|咱们|咱)(?:自己)?/;
-
-/** 只认明确的姿态/移动词；不把「看我」这类视线动作当成换姿势。 */
-const POSE_VERB =
-  /起身|站起来|站起|站到|站在|站直|站回|坐起来|坐着|坐下|坐上|坐回|躺在|躺回|躺下|趴下|趴着|趴|蹲下|蹲着|蹲|跪下|跪着|跪|靠在|靠到|靠回|走到|走向|走回|跑|退回|退开|退到|上前|往前|挪到|移到|凑近|转身|回头|弯腰|直起身|回到|来到|上楼|下楼|进屋|出门|离开|停下|停住/;
 
 /** 拿放递接这一类会改变道具归属或位置的动作；少收单字动词，避免「提前」「挂念」。 */
 const PROP_VERB =
   /拿起|拎起|提着|拎着|提起|接过|接住|抱住|扛起|扛着|搬起|捡起|抓起|穿上|披上|戴上|带上|带走|收起|收进|握住|拿着|放回|放在|放到|放下|搁下|搁在|摆回|摆到|挂回|挂到|递给|还给|交回|交到|扔|丢|塞|搭在|搭到|拿|拎/;
-
-/** 姿态句里出现这些词，后面的内容属于道具动作，不并进「玩家位置」。 */
-const PROP_CUT =
-  /把|将|拿起|拎起|提着|拎着|提起|接过|接住|抱住|扛起|扛着|搬起|捡起|抓起|穿上|披上|戴上|带上|带走|收起|收进|握住|拿着|放回|放在|放到|放下|搁下|搁在|摆回|摆到|挂回|挂到|递给|还给|扔|丢|塞|搭在|搭到|拿|拎/;
-
-/** 姿态之后的目的/视线动作也不并进「玩家位置」。 */
-const POSITION_TAIL_CUT = /看|望|盯|听|等|说|问|答|喊|笑|点头|摇头/;
-
-const DONE_BLOCK =
-  /没有|没|未|别|不要|不必|不用|并未|不曾|不再|不想|不打算|不准备|想|要|打算|准备|试图|试着|差点|险些|几乎/;
-const BODY_OR_MIND =
-  /^(?:视线|目光|眼神|话|声音|呼吸|心跳|脚步|身体|重心|注意力|手|脚|头|脸|眼睛|肩|腰|背|嘴|牙)/;
-const MIND_OBJECT = /视线|目光|眼神|注意力|念头|思绪|呼吸|心跳/;
-
-const PLACE_VERB =
-  /放回|放在|放到|放下|搁下|搁在|摆回|摆到|挂回|挂到|递给|还给|交回|交到|扔|丢|塞|脱下|摘下|取下/;
-const CARRY_VERB =
-  /拿起|拎起|提着|拎着|提起|接过|接住|抱住|扛起|扛着|搬起|捡起|抓起|穿上|披上|戴上|带上|带走|收起|收进|握住|拿着|拿|拎/;
-const WORN_ON_BODY = /(?:搭|挂|穿|戴)(?:在|到)?(?:肩|身上|手臂|手腕|脖子|颈|怀|背|头|腰)/;
 
 /** 引号和标点都不算事实；剪到 stage 单条上限。 */
 function clip(text: string): string {
@@ -69,14 +49,6 @@ export function trimFact(text: string): string {
 
 function normalize(text: string): string {
   return text.replace(/[\s，。！？、：；,.!?:;"'“”「」『』…—\-]/g, "");
-}
-
-/** 动词前的否定/愿望/未完成信号；「不得不」「忍不住」不算否定。 */
-function blocked(clause: string, index: number): boolean {
-  const before = clause
-    .slice(0, index)
-    .replace(/不得不|忍不住|不由得|禁不住/g, "");
-  return DONE_BLOCK.test(before) || /(?:^|[，,；;\s])不$/.test(before);
 }
 
 function stripPrefix(text: string, prefix: string): string {
@@ -104,85 +76,181 @@ function sameObject(a: string, b: string): boolean {
   return left.includes(right) || right.includes(left);
 }
 
-function isCarried(fact: string): boolean {
-  if (PLACE_VERB.test(fact)) {
+const MAX_PLAYER_CHANGES = 6;
+const FACT_PREFIX =
+  /^(?:(?:我|我们|咱们|咱)(?:自己)?|然后|接着|随后|于是|便|就|才|先|再)+/;
+const SOURCE_BLOCK =
+  /没有|没|未|别|不要|不必|不用|并未|不曾|不再|不想|不打算|不准备|试图|试着|差点|险些|几乎|想|要|打算|准备|不/;
+const CLAUSE_BREAK = /[，,；;。！？!?\n]/;
+const NPC_PRONOUNS = ["她们", "他们", "它们", "她", "他", "它"];
+
+/** source 必须是这一句里原样出现的依据；它只能证明有出处，不能证明语义。 */
+function sourceSpan(input: string, raw: unknown): string {
+  if (typeof raw !== "string") {
+    return "";
+  }
+  const source = raw.replace(/\s+/g, " ").trim();
+  if (source === "" || HAS_QUOTE.test(source)) {
+    return "";
+  }
+  const visible = stripQuotes(input);
+  return visible.includes(source) ? source : "";
+}
+
+function groundedFact(
+  rawFact: unknown,
+  source: string,
+  npcNames: string[],
+): string {
+  const fallback = (): string => {
+    // 只有单小句才能整段当事实；一段里有多个动作时说不清指的是哪个，宁可留空。
+    if (CLAUSE_BREAK.test(source) || mentionsOther(source, npcNames)) {
+      return "";
+    }
+    const fromSource = trimFact(source)
+      .replace(FACT_PREFIX, "")
+      .trim()
+      .slice(0, SESSION_LIMITS.stageEntry);
+    if (
+      fromSource === "" ||
+      HAS_QUOTE.test(fromSource) ||
+      !visibleDid(fromSource)
+    ) {
+      return "";
+    }
+    return sourceAttributesPlayer(source, fromSource, npcNames)
+      ? fromSource
+      : "";
+  };
+
+  if (typeof rawFact !== "string") {
+    return fallback();
+  }
+  const fact = trimFact(rawFact)
+    .replace(FACT_PREFIX, "")
+    .trim()
+    .slice(0, SESSION_LIMITS.stageEntry);
+  if (fact === "" || HAS_QUOTE.test(fact) || !visibleDid(fact)) {
+    return fallback();
+  }
+  // fact 优先用模型自己抄的那一段；对不上 source 时，只在 source 没有
+  // 提到别人、且整段仍能归到主角的情况下退回 source 本身。
+  return source.includes(fact) &&
+    sourceAttributesPlayer(source, fact, npcNames)
+    ? fact
+    : fallback();
+}
+
+function mentionsOther(source: string, npcNames: string[]): boolean {
+  const withoutPlayer = source.replace(
+    /^(?:我|我们|咱们|咱)(?:自己)?/,
+    "",
+  );
+  return [...npcNames, ...NPC_PRONOUNS].some(
+    (name) => name !== "" && withoutPlayer.includes(name),
+  );
+}
+
+/** 依据片段必须把这件事归到主角，而不是别人；省略主语时留空才算。 */
+function sourceAttributesPlayer(
+  source: string,
+  fact: string,
+  npcNames: string[],
+): boolean {
+  const index = source.indexOf(fact);
+  if (index < 0) {
     return false;
   }
-  if (CARRY_VERB.test(fact) || WORN_ON_BODY.test(fact)) {
-    return true;
+  const before = source.slice(0, index);
+  const cleaned = before.replace(/忍不住|不由得|禁不住/g, "");
+  if (SOURCE_BLOCK.test(cleaned)) {
+    return false;
   }
-  return false;
-}
-
-export interface PlayerChange {
-  kind: "carry" | "prop";
-  fact: string;
-}
-
-export interface PlayerFacts {
-  position: string;
-  changes: PlayerChange[];
-}
-
-/** 从玩家这一句里只取已经做完、看得见的姿态和道具变化。 */
-export function extractPlayerFacts(input: string): PlayerFacts {
-  const text = input.replace(QUOTED, " ").trim();
-  if (text === "") {
-    return { position: "", changes: [] };
+  if (NPC_PRONOUNS.some((pronoun) => fact.startsWith(pronoun))) {
+    return false;
   }
-
-  let position = "";
-  const changes: PlayerChange[] = [];
-  for (const rawClause of text.split(CLAUSE_SPLIT)) {
-    let clause = rawClause.trim();
-    if (clause === "") {
+  let lastNpc = -1;
+  for (const name of [...npcNames, ...NPC_PRONOUNS]) {
+    if (name === "") {
       continue;
     }
-    clause = clause.replace(LEADING_FILLER, "").trim();
-    clause = clause.replace(SUBJECT, "").trim();
-    if (clause === "") {
-      continue;
-    }
+    lastNpc = Math.max(lastNpc, before.lastIndexOf(name));
+  }
+  const lastPlayer = Math.max(
+    before.lastIndexOf("我"),
+    before.lastIndexOf("我们"),
+    before.lastIndexOf("咱们"),
+    before.lastIndexOf("咱"),
+  );
+  return lastNpc <= lastPlayer;
+}
 
-    const poseIndex = clause.search(POSE_VERB);
-    if (poseIndex >= 0 && !blocked(clause, poseIndex)) {
-      let segment = clause.slice(poseIndex);
-      const propCut = segment.search(PROP_CUT);
-      if (propCut > 0) {
-        segment = segment.slice(0, propCut);
-      }
-      const tailCut = segment.search(POSITION_TAIL_CUT);
-      if (tailCut > 0) {
-        segment = segment.slice(0, tailCut);
-      }
-      segment = clip(segment);
-      if (segment !== "") {
-        position = segment;
-      }
-    }
+export function emptyPlayerFacts(): PlayerFacts {
+  return { position: "", changes: [] };
+}
 
-    const propIndex = clause.search(PROP_VERB);
-    if (propIndex >= 0 && !blocked(clause, propIndex)) {
-      const baIndex = clause.search(/把|将/);
-      const fact = clip(
-        baIndex >= 0 && baIndex < propIndex
-          ? clause.slice(baIndex + 1)
-          : clause.slice(propIndex),
-      );
-      if (
-        fact !== "" &&
-        !BODY_OR_MIND.test(fact) &&
-        !MIND_OBJECT.test(fact)
-      ) {
-        changes.push({
-          kind: isCarried(fact) ? "carry" : "prop",
-          fact,
-        });
-      }
+/**
+ * 读导演顺带给出的玩家状态变化。所有条目默认属于主角；每条必须带
+ * 这一句里的原文 source，且 fact 能落在那段 source 上。空、缺依据、
+ * 引语里的假依据、否定/未完成、别人做的动作或对不上的条目都直接丢掉，
+ * 不靠猜。source 校验只能证明有出处，不能证明语义。
+ */
+export function parsePlayerFacts(
+  raw: unknown,
+  input: string,
+  bible: WorldBible,
+): PlayerFacts {
+  const facts = emptyPlayerFacts();
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return facts;
+  }
+  const protagonist = pickProtagonist(bible);
+  const npcNames = bible.characters
+    .filter((character) => character.id !== protagonist?.id)
+    .map((character) => character.name.trim())
+    .filter((name) => name !== "");
+  const record = raw as Record<string, unknown>;
+
+  const positionRaw = record.position;
+  if (
+    typeof positionRaw === "object" &&
+    positionRaw !== null &&
+    !Array.isArray(positionRaw)
+  ) {
+    const positionRecord = positionRaw as Record<string, unknown>;
+    const source = sourceSpan(input, positionRecord.source);
+    const fact = groundedFact(positionRecord.fact, source, npcNames);
+    if (source !== "" && fact !== "") {
+      facts.position = fact;
+      facts.positionSource = source;
     }
   }
 
-  return { position, changes };
+  const changesRaw = record.changes;
+  if (!Array.isArray(changesRaw)) {
+    return facts;
+  }
+  for (const item of changesRaw.slice(0, MAX_PLAYER_CHANGES)) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      continue;
+    }
+    const change = item as Record<string, unknown>;
+    const kind = change.kind;
+    if (kind !== "carry" && kind !== "prop") {
+      continue;
+    }
+    const source = sourceSpan(input, change.source);
+    const fact = groundedFact(change.fact, source, npcNames);
+    if (
+      source === "" ||
+      fact === "" ||
+      objectHeadOf(fact).length < 2
+    ) {
+      continue;
+    }
+    facts.changes.push({ kind, fact, source });
+  }
+  return facts;
 }
 
 function factOf(stage: string[], prefix: string): string | undefined {
@@ -241,7 +309,26 @@ function applyChanges(
 }
 
 function joinFacts(prefix: string, facts: string[]): string {
-  return clip(`${prefix}${facts.filter((fact) => fact !== "").join("；")}`);
+  // 逐件放；放不下就整件留给下一次，绝不从中间截断成半件东西。
+  const kept: string[] = [];
+  for (const fact of facts.filter((item) => item !== "")) {
+    const next = [...kept, fact].join("；");
+    if (
+      kept.length === 0 ||
+      `${prefix}${next}`.length <= SESSION_LIMITS.stageEntry
+    ) {
+      kept.push(fact);
+    }
+  }
+  return clip(`${prefix}${kept.join("；")}`);
+}
+
+/** 旧 stage 把多件东西存在同一条里；按分隔符拆开，逐件更新。 */
+function splitFacts(text: string): string[] {
+  return text
+    .split("；")
+    .map((item) => trimFact(item))
+    .filter((item) => item !== "");
 }
 
 /** 只写这一拍真正做完、看得见的动作；愿望、引语、否定都不算。 */
@@ -311,14 +398,14 @@ export function buildStage(
   const moved = resolution.moved;
   const facts = resolution.player;
 
-  const previousCarried = previous
-    .map((item) => stripPrefix(item, STAGE_PLAYER_CARRY))
-    .filter((item) => item !== "");
+  const previousCarried = previous.flatMap((item) =>
+    splitFacts(stripPrefix(item, STAGE_PLAYER_CARRY)),
+  );
   const previousPlaced = moved
     ? []
-    : previous
-        .map((item) => stripPrefix(item, STAGE_PLAYER_PROP))
-        .filter((item) => item !== "");
+    : previous.flatMap((item) =>
+        splitFacts(stripPrefix(item, STAGE_PLAYER_PROP)),
+      );
 
   const props = applyChanges(previousCarried, previousPlaced, facts.changes);
 

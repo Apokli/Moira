@@ -7,7 +7,7 @@ import type {
 } from "@/lib/llm/agents/types";
 import { pickProtagonist } from "@/lib/llm/agents/shared";
 import {
-  extractPlayerFacts,
+  emptyPlayerFacts,
   normalizeForMatch,
   objectHeadOf,
   relocation,
@@ -78,7 +78,8 @@ export function resolveBeat(
 ): ResolvedBeat {
   const protagonist = pickProtagonist(input.bible);
   const moved = relocation(input, director);
-  const player = extractPlayerFacts(input.input);
+  // 玩家状态只认导演阶段带原文依据的抽取；没有就沿用上一拍，不靠动词表猜。
+  const player = director.player ?? emptyPlayerFacts();
   const heads = playerObjectHeads(player);
 
   const resolved: Record<string, MindBeat> = {};
@@ -165,14 +166,12 @@ export function resolveBeat(
     let where = stripQuotes(thought.memory.whereabouts);
     if (reason !== "") {
       const droppedText = trimFact(pending?.action || pending?.line || "");
-      const marker = normalizeForMatch(droppedText);
-      const speculative =
-        marker.length >= 4 && normalizeForMatch(where).includes(marker);
-      // 一步都没结算时退回上一拍的可见位置；前面已经有已结算步骤时，
-      // 保留她自己写的结束位置，只清掉重复被否步骤的推测描述。
-      if (speculative || committedActions === "") {
-        where = previousFact(input.ledger.stage, character.name);
-      }
+      // 被拒的步骤之后，模型写的 whereabouts 可能只是把这一步换个说法。
+      // 不采信它：只保留已结算的动作，没有已结算动作就沿用上一拍可见状态。
+      where =
+        committedActions !== ""
+          ? committedActions
+          : previousFact(input.ledger.stage, character.name);
       if (droppedText !== "") {
         dropped.push({ id, action: droppedText, reason });
       }

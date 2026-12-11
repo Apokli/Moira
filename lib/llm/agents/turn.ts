@@ -92,10 +92,12 @@ function toWriterInput(
   input: TurnInputV2,
   director: DirectorOutput,
   thoughts: Record<string, MindBeat>,
+  stage?: string[],
 ): WriterInput {
   return {
     bible: input.bible,
-    ledger: input.ledger,
+    ledger:
+      stage === undefined ? input.ledger : { ...input.ledger, stage },
     recent: input.recent,
     input: input.input,
     advance: input.advance ?? false,
@@ -105,11 +107,29 @@ function toWriterInput(
   };
 }
 
+export function buildWriterInput(
+  input: TurnInputV2,
+  director: DirectorOutput,
+  resolution: ResolvedBeat,
+): { input: WriterInput; stage: string[] } {
+  const stage = buildStage(input, director, resolution);
+  return {
+    stage,
+    input: toWriterInput(
+      input,
+      director,
+      resolution.thoughts,
+      resolution.moved ? stage : undefined,
+    ),
+  };
+}
+
 function buildNextLedger(
   input: TurnInputV2,
   director: DirectorOutput,
   writer: WriterOutput,
   resolution: ResolvedBeat,
+  stage: string[],
 ): LedgerV2 {
   const minds: Record<string, Mind> = { ...input.ledger.minds };
   for (const [id, thought] of Object.entries(resolution.thoughts)) {
@@ -120,7 +140,7 @@ function buildNextLedger(
     time: director.time.trim() === "" ? input.ledger.time : director.time,
     clockMinutes: input.ledger.clockMinutes,
     present: director.present,
-    stage: buildStage(input, director, resolution),
+    stage,
     recap: buildRecap(writer.paragraphs),
     clock: director.clock.slice(0, 3),
     minds,
@@ -166,10 +186,15 @@ export async function generateTurnV2(
       thoughts[id] = buildMockMind(characterInput);
     }
     const resolution = resolveBeat(input, director, thoughts);
-    const writer = buildMockWriter(
-      toWriterInput(input, director, resolution.thoughts),
+    const writerBundle = buildWriterInput(input, director, resolution);
+    const writer = buildMockWriter(writerBundle.input);
+    const ledger = buildNextLedger(
+      input,
+      director,
+      writer,
+      resolution,
+      writerBundle.stage,
     );
-    const ledger = buildNextLedger(input, director, writer, resolution);
     return {
       paragraphs: writer.paragraphs,
       ledger,
@@ -272,7 +297,8 @@ export async function generateTurnV2(
   }
 
   const writerStart = Date.now();
-  const writerInput = toWriterInput(input, director, resolution.thoughts);
+  const writerBundle = buildWriterInput(input, director, resolution);
+  const writerInput = writerBundle.input;
   let writer: WriterOutput;
   try {
     const result = await runWriter(writerInput);
@@ -293,7 +319,13 @@ export async function generateTurnV2(
 
   return {
     paragraphs: writer.paragraphs,
-    ledger: buildNextLedger(input, director, writer, resolution),
+    ledger: buildNextLedger(
+      input,
+      director,
+      writer,
+      resolution,
+      writerBundle.stage,
+    ),
     ending: writer.ending,
     hint: writer.hint,
     thoughts: resolution.thoughts,
