@@ -5,6 +5,7 @@ import type {
   MindBeat,
   PlayerChange,
   PlayerFacts,
+  SettledHandoff,
   SettledPlayer,
 } from "@/lib/llm/agents/types";
 import { pickProtagonist } from "@/lib/llm/agents/shared";
@@ -69,16 +70,23 @@ function hasObject(fact: string): string {
 }
 
 function objectKey(fact: string): string {
-  return normalize(hasObject(fact)).replace(/的/g, "");
+  // 物件名本身（比如 handoff.object =「钥匙」）没有动词；退回整串再比。
+  return normalize(hasObject(fact) || fact).replace(/的/g, "");
 }
 
-function sameObject(a: string, b: string): boolean {
+export function sameObject(a: string, b: string): boolean {
   const left = objectKey(a);
   const right = objectKey(b);
   if (left.length < 2 || right.length < 2) {
     return false;
   }
   return left === right || left.includes(right) || right.includes(left);
+}
+
+/** 交接物件名的粗判头：只用于「人物的动作提到这件东西」的冲突判断。 */
+export function objectHeadOfObject(object: string): string {
+  const text = normalize(object).replace(/[0-9a-z０-９]/g, "");
+  return text.length >= 2 ? text.slice(-2) : "";
 }
 
 const MAX_PLAYER_CHANGES = 6;
@@ -165,7 +173,7 @@ function groundedFact(rawFact: unknown, source: string): string {
 }
 
 export function emptyPlayerFacts(): PlayerFacts {
-  return { position: "", changes: [] };
+  return { position: "", changes: [], handoffs: [] };
 }
 
 /**
@@ -203,30 +211,81 @@ export function parsePlayerFacts(raw: unknown, input: string): PlayerFacts {
   }
 
   const changesRaw = record.changes;
-  if (!Array.isArray(changesRaw)) {
-    return facts;
+  if (Array.isArray(changesRaw)) {
+    for (const item of changesRaw.slice(0, MAX_PLAYER_CHANGES)) {
+      if (typeof item !== "object" || item === null || Array.isArray(item)) {
+        continue;
+      }
+      const change = item as Record<string, unknown>;
+      const kind = change.kind;
+      if (kind !== "carry" && kind !== "prop") {
+        continue;
+      }
+      const source = completeClause(input, change.source);
+      const fact = source === "" ? "" : groundedFact(change.fact, source);
+      if (
+        change.actor !== "player" ||
+        change.happened !== true ||
+        source === "" ||
+        fact === "" ||
+        objectHeadOf(fact).length < 2
+      ) {
+        continue;
+      }
+      facts.changes.push({ kind, fact, source });
+    }
   }
-  for (const item of changesRaw.slice(0, MAX_PLAYER_CHANGES)) {
-    if (typeof item !== "object" || item === null || Array.isArray(item)) {
-      continue;
+
+  // 递给别人是交接，不是玩家自己拿起/放下；只收能被原文和物件名同时支撑的条目。
+  const handoffsRaw = record.handoffs;
+  if (Array.isArray(handoffsRaw)) {
+    for (const item of handoffsRaw.slice(0, MAX_PLAYER_CHANGES)) {
+      if (typeof item !== "object" || item === null || Array.isArray(item)) {
+        continue;
+      }
+      const handoff = item as Record<string, unknown>;
+      const source = completeClause(input, handoff.source);
+      const fact = source === "" ? "" : groundedFact(handoff.fact, source);
+      const object =
+        typeof handoff.object === "string" ? trimFact(handoff.object) : "";
+      const recipient =
+        typeof handoff.recipient === "string"
+          ? handoff.recipient.trim()
+          : "";
+      if (
+        handoff.actor !== "player" ||
+        handoff.happened !== true ||
+        source === "" ||
+        fact === "" ||
+        object === "" ||
+        normalize(object).length < 2 ||
+        !source.includes(object) ||
+        recipient === ""
+      ) {
+        continue;
+      }
+      if (
+        facts.handoffs!.some(
+          (entry) =>
+            normalizeForMatch(entry.fact) === normalizeForMatch(fact) &&
+            normalizeForMatch(entry.object) === normalizeForMatch(object) &&
+            entry.recipient === recipient,
+        )
+      ) {
+        continue;
+      }
+      facts.handoffs!.push({ fact, source, object, recipient });
     }
-    const change = item as Record<string, unknown>;
-    const kind = change.kind;
-    if (kind !== "carry" && kind !== "prop") {
-      continue;
-    }
-    const source = completeClause(input, change.source);
-    const fact = source === "" ? "" : groundedFact(change.fact, source);
-    if (
-      change.actor !== "player" ||
-      change.happened !== true ||
-      source === "" ||
-      fact === "" ||
-      objectHeadOf(fact).length < 2
-    ) {
-      continue;
-    }
-    facts.changes.push({ kind, fact, source });
+  }
+  // 导演若把同一个递出动作同时写进 changes，按交接处理，不当成玩家拿起/放下。
+  if (facts.handoffs!.length > 0) {
+    facts.changes = facts.changes.filter(
+      (change) =>
+        !facts.handoffs!.some(
+          (handoff) =>
+            normalizeForMatch(change.fact) === normalizeForMatch(handoff.fact),
+        ),
+    );
   }
   return facts;
 }
@@ -364,6 +423,8 @@ export interface ResolvedBeat {
   player: PlayerFacts;
   thoughts: Record<string, MindBeat>;
   dropped: DroppedBeatAction[];
+  /** 玩家这一拍的递出/接收结果；confirmed 才真正易手。 */
+  handoffs: SettledHandoff[];
 }
 
 export interface BeatStage {
@@ -404,6 +465,42 @@ export function buildBeatStage(
 
   const props = resolveChanges(previousCarried, previousPlaced, facts.changes);
 
+  // 只有对方已经接过的交接才从玩家手里移走；只是递出时归属不变。
+  const handoffs = resolution.handoffs ?? [];
+  const confirmed = handoffs.filter((handoff) => handoff.confirmed);
+  const carried = [...props.carried];
+  const placed = [...props.placed];
+  const removeObject = (lists: string[][], object: string): void => {
+    // 先找同名件；没有同名件时只在模糊匹配唯一时才移，避免把
+    // 「钥匙扣」和「钥匙」一起从玩家身上划掉。
+    const all = lists.flat();
+    const exact = all.filter((item) => objectKey(item) === objectKey(object));
+    const fuzzy =
+      exact.length > 0
+        ? []
+        : all.filter((item) => sameObject(item, object));
+    const chosen = new Set(
+      exact.length > 0 ? exact : fuzzy.length === 1 ? fuzzy : [],
+    );
+    if (chosen.size === 0) {
+      return;
+    }
+    for (const list of lists) {
+      for (let index = list.length - 1; index >= 0; index -= 1) {
+        if (chosen.has(list[index] ?? "")) {
+          list.splice(index, 1);
+        }
+      }
+    }
+  };
+  for (const handoff of confirmed) {
+    removeObject([carried, placed], handoff.object);
+  }
+  const applied = props.applied.filter(
+    (change) =>
+      !confirmed.some((handoff) => sameObject(change.fact, handoff.object)),
+  );
+
   const stage: string[] = [];
   const previousPosition = moved
     ? ""
@@ -414,11 +511,11 @@ export function buildBeatStage(
   if (position !== "") {
     stage.push(`${STAGE_PLAYER_POSITION}${clip(position)}`);
   }
-  if (props.carried.length > 0) {
-    stage.push(joinFacts(STAGE_PLAYER_CARRY, props.carried));
+  if (carried.length > 0) {
+    stage.push(joinFacts(STAGE_PLAYER_CARRY, carried));
   }
-  if (props.placed.length > 0) {
-    stage.push(joinFacts(STAGE_PLAYER_PROP, props.placed));
+  if (placed.length > 0) {
+    stage.push(joinFacts(STAGE_PLAYER_PROP, placed));
   }
 
   for (const id of director.present) {
@@ -456,9 +553,34 @@ export function buildBeatStage(
     }
   }
 
+  // 确认接收后，至少给下一拍留一条看得见的持有人事实；人物的动作里已经
+  // 写了同一件东西就不重复。
+  for (const handoff of confirmed) {
+    if (stage.length >= SESSION_LIMITS.stage) {
+      break;
+    }
+    const name = handoff.recipientName;
+    const covered = stage.some(
+      (entry) =>
+        entry.startsWith(`${name}：`) &&
+        sameObject(entry.slice(name.length + 1), handoff.object),
+    );
+    if (covered) {
+      continue;
+    }
+    const text = clip(`${name}：接过${handoff.object}`);
+    if (text !== "" && !stage.includes(text)) {
+      stage.push(text);
+    }
+  }
+
   return {
     stage: stage.slice(0, SESSION_LIMITS.stage),
-    player: { position: facts.position, changes: props.applied },
+    player: {
+      position: facts.position,
+      changes: applied,
+      handoffs,
+    },
   };
 }
 

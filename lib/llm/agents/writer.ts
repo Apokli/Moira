@@ -44,10 +44,11 @@ export const WRITER_SYSTEM_PROMPT = [
   "不许新增任何人的动机：每个人做什么、说什么，只能用人物输出里已经给出的 action / line / silent / did；没给动作就写她没动，不要替她造一个动作。",
   "want 是她想要、但这一拍还没做的，不能写成动作；steps 为空且 action 为空时，她这一拍就没有新的动作。silent 只决定语气和停顿，不能补成动作或台词。",
   "不替主角加动作、台词、承诺、决定、道具。玩家这一句是主角这一拍唯一做过的事；玩家写的「我」就是主角，第三人称用名字或代词，但除了这一句已经写出的内容，不给主角加第二句话、第二个动作、任何道具。你只写这一句带来的直接身体后果（被挡住、被按住、后退、抬头），以及别人和环境的反应；不要写主角主动的抬手、转身、抬眼、垂手、攥拳、蜷手指这类新动作。玩家没说要走，就不要让他离场；玩家没答应，就不要替他答应；玩家没拿的东西，不要塞到他手里。",
-  "【这一拍玩家已确认的变化（已结算）】是玩家这一句已经落实的姿态、随身物或放置结果；有这一块就照它写，不要漏掉，也不要再给主角加别的动作。",
+  "【这一拍玩家已确认的变化（已结算）】是玩家这一句已经落实的姿态、随身物、放置结果或已确认交接；有这一块就照它写，不要漏掉，也不要再给主角加别的动作。已确认交接才代表东西换了手；只有递出、没有确认接过时，东西仍在玩家手里。",
+  "【这一拍只递出、还没被接过】表示玩家已经把东西递向对方，但对方这一拍没有接过：不要写成她接过、拿住、收下或已经用上，也不要写东西已经不在玩家手里；可以写她看见、迟疑、拒绝或没有伸手。",
   "从【上一拍结束时的可见状态】（同一场）或【这一拍结束时的可见状态】（已换场结算）接着写：玩家上一拍已经起身、离开长凳、把哑铃放回架，这一拍就仍在他最后所在的位置，不许又躺回长凳；已经放回架上的器械，不许无动作地出现在谁手里。",
   "玩家这一句只有对白时，主角不移动、不换姿势、不碰道具；只写他说话带来的反应。玩家说的话已经显示在输入里，正文不要再用引号照抄一遍，直接写这句话带来的反应。",
-  "道具易手只能来自玩家这一句或人物输出里的 action / did；没有写拿、递、放，就保持上一拍的位置。",
+  "道具真正易手只来自玩家这一句和人物输出里已结算的接过动作（receives）；玩家只是递出、人物没有已结算的接过时，东西仍在玩家手里。没有写拿、递、放或接过，就保持上一拍的位置。",
   "每个人物的 action 是这一拍已经做完的事，不要写成准备做；也不要让她把上一拍已经做完的动作换个说法再做一遍。",
   "人物给了 line 就把这句话原样放进正文，用「」括起来（可以加「她说」）；line 为空时不要给人物加引号台词，只写动作或沉默。不要只写「她问了一句」「她把话递过来」却不写内容。",
   "这一拍在场人物都没有 line 时，正文里一个「」台词都不要出现；silent / mood / want 里的心声也不能改成引号。",
@@ -101,7 +102,26 @@ function playerBeatLines(player: SettledPlayer | undefined): string {
       change.kind === "carry" ? STAGE_PLAYER_CARRY : STAGE_PLAYER_PROP;
     lines.push(`- ${prefix}${fact}`);
   }
+  for (const handoff of player.handoffs ?? []) {
+    if (!handoff.confirmed) {
+      continue;
+    }
+    lines.push(
+      `- 交接：${handoff.object}已交给${handoff.recipientName}，${handoff.recipientName}已接过`,
+    );
+  }
   return lines.join("\n");
+}
+
+/** 玩家这一拍只递出、还没被接过的东西，单独提醒执笔不要写成已易手。 */
+function pendingOfferLines(player: SettledPlayer | undefined): string {
+  return (player?.handoffs ?? [])
+    .filter((handoff) => !handoff.confirmed)
+    .map(
+      (handoff) =>
+        `- ${handoff.object}：玩家已递向${handoff.recipientName}，${handoff.recipientName}这一拍还没接过；不要写成她已接过、拿住或收下。`,
+    )
+    .join("\n");
 }
 
 function thoughtLines(
@@ -153,6 +173,7 @@ function thoughtLines(
 export function buildWriterMessages(input: WriterInput): ChatMessage[] {
   const protagonist = pickProtagonist(input.bible);
   const beat = playerBeatLines(input.player);
+  const offers = pendingOfferLines(input.player);
   const stageHeading = input.settledStage
     ? "【这一拍结束时的可见状态（已结算）】"
     : "【上一拍结束时的可见状态（这一拍的起点）】";
@@ -174,6 +195,9 @@ export function buildWriterMessages(input: WriterInput): ChatMessage[] {
         ...(beat === ""
           ? []
           : ["", "【这一拍玩家已确认的变化（已结算）】", beat]),
+        ...(offers === ""
+          ? []
+          : ["", "【这一拍只递出、还没被接过】", offers]),
         "",
         "【导演摆好的 place / time】",
         `place：${value(input.director.place)}`,

@@ -1,16 +1,19 @@
-import type { LedgerV2 } from "@/lib/session";
+import { SESSION_LIMITS, type LedgerV2 } from "@/lib/session";
 import type { WorldBible } from "@/lib/world";
 import type {
   BeatStep,
   DirectorOutput,
   MindBeat,
+  SettledHandoff,
 } from "@/lib/llm/agents/types";
 import { pickProtagonist } from "@/lib/llm/agents/shared";
 import {
   emptyPlayerFacts,
   normalizeForMatch,
   objectHeadOf,
+  objectHeadOfObject,
   relocation,
+  sameObject,
   stripQuotes,
   trimFact,
   visibleDid,
@@ -55,6 +58,55 @@ function actionProblem(
   return "";
 }
 
+/** 允许接过指定物件的动作，仍要避开玩家手里其它东西。 */
+function otherHeads(heads: string[], receipt: string): string[] {
+  const text = normalizeForMatch(receipt);
+  return heads.filter((head) => !text.includes(head));
+}
+
+/**
+ * 把导演抽出的「玩家把东西递给谁」落到具体人物 id；主角和不存在的人不接。
+ * 这一步只负责登记候选交接，真正易手要等人物阶段出现匹配的 receives。
+ */
+function resolveHandoffs(
+  bible: WorldBible,
+  protagonistId: string | null,
+  present: string[],
+  player: ResolvedBeat["player"],
+): SettledHandoff[] {
+  const result: SettledHandoff[] = [];
+  for (const handoff of player.handoffs ?? []) {
+    const character = bible.characters.find(
+      (item) => item.id === handoff.recipient || item.name === handoff.recipient,
+    );
+    if (
+      character === undefined ||
+      character.id === protagonistId ||
+      !present.includes(character.id)
+    ) {
+      continue;
+    }
+    if (
+      result.some(
+        (entry) =>
+          entry.recipient === character.id &&
+          entry.fact === handoff.fact &&
+          entry.object === handoff.object,
+      )
+    ) {
+      continue;
+    }
+    result.push({
+      fact: handoff.fact,
+      object: handoff.object,
+      recipient: character.id,
+      recipientName: character.name,
+      confirmed: false,
+    });
+  }
+  return result;
+}
+
 /**
  * 人物输出是候选，不是事实。这里用简单的归属规则结算这一拍：
  * - line 说了就算说了；
@@ -80,10 +132,22 @@ export function resolveBeat(
   const moved = relocation(input, director);
   // 玩家状态只认导演阶段带原文依据的抽取；没有就沿用上一拍，不靠动词表猜。
   const player = director.player ?? emptyPlayerFacts();
-  const heads = playerObjectHeads(player);
+  const handoffs = resolveHandoffs(
+    input.bible,
+    protagonist?.id ?? null,
+    director.present,
+    player,
+  );
+  const heads = [
+    ...playerObjectHeads(player),
+    ...(player.handoffs ?? [])
+      .map((handoff) => objectHeadOfObject(handoff.object))
+      .filter((head) => head.length >= 2),
+  ];
 
   const resolved: Record<string, MindBeat> = {};
   const dropped: DroppedBeatAction[] = [];
+  const receipts = new Map<string, SettledHandoff[]>();
 
   for (const [id, thought] of Object.entries(thoughts)) {
     const character = input.bible.characters.find((item) => item.id === id);
@@ -107,7 +171,26 @@ export function resolveBeat(
           reason = "pending-boundary";
           break;
         }
-        const problem = actionProblem(step.action, heads);
+        const receives = trimFact(step.receives ?? "");
+        const handoff =
+          receives === ""
+            ? undefined
+            : handoffs.find(
+                (entry) =>
+                  entry.recipient === id &&
+                  !entry.confirmed &&
+                  sameObject(entry.object, receives),
+              );
+        const isReceipt =
+          handoff !== undefined &&
+          step.action.trim() !== "" &&
+          visibleDid(step.action);
+        // 玩家递出的同一件东西，被指定的人接过时是配合，不是抢；
+        // 其他人碰它仍按冲突让位。
+        const problem = actionProblem(
+          step.action,
+          isReceipt ? otherHeads(heads, receives) : heads,
+        );
         if (problem !== "") {
           pending = step;
           reason = problem;
@@ -117,7 +200,16 @@ export function resolveBeat(
           action: trimFact(step.action),
           line: step.line.trim(),
           boundary: false,
+          ...(isReceipt && handoff !== undefined
+            ? { receives: handoff.object }
+            : {}),
         });
+        if (isReceipt && handoff !== undefined) {
+          handoff.confirmed = true;
+          const list = receipts.get(id) ?? [];
+          list.push(handoff);
+          receipts.set(id, list);
+        }
       }
     } else {
       // 旧输出/单步输出：沿用 action / did 的旧契约，line 照旧算说过。
@@ -125,12 +217,31 @@ export function resolveBeat(
       const rawDid = thought.did.trim();
       const didVisible = rawDid !== "" && visibleDid(rawDid);
       const actionVisible = rawAction !== "" && visibleDid(rawAction);
+      const action = didVisible
+        ? rawDid
+        : actionVisible
+          ? rawAction
+          : "";
       const candidate = didVisible
         ? rawDid
         : actionVisible
           ? rawAction
           : rawDid || rawAction;
-      const problem = actionProblem(candidate, heads);
+      const receives = trimFact(thought.receives ?? "");
+      const handoff =
+        receives === "" || action === ""
+          ? undefined
+          : handoffs.find(
+              (entry) =>
+                entry.recipient === id &&
+                !entry.confirmed &&
+                sameObject(entry.object, receives),
+            );
+      const isReceipt = handoff !== undefined && visibleDid(action);
+      const problem = actionProblem(
+        candidate,
+        isReceipt ? otherHeads(heads, receives) : heads,
+      );
       if (problem !== "") {
         reason = problem;
         pending = { action: candidate, line: "", boundary: false };
@@ -140,17 +251,21 @@ export function resolveBeat(
         committed.push({ action: "", line, boundary: false });
       }
       if (problem === "") {
-        const action = didVisible
-          ? rawDid
-          : actionVisible
-            ? rawAction
-            : "";
         if (action !== "") {
           committed.unshift({
             action: trimFact(action),
             line: "",
             boundary: false,
+            ...(isReceipt && handoff !== undefined
+              ? { receives: handoff.object }
+              : {}),
           });
+        }
+        if (isReceipt && handoff !== undefined) {
+          handoff.confirmed = true;
+          const list = receipts.get(id) ?? [];
+          list.push(handoff);
+          receipts.set(id, list);
         }
       }
     }
@@ -180,11 +295,23 @@ export function resolveBeat(
       where = "";
     }
 
+    // 已经确认接过的交接，把持有人事实同时写进她这一拍的记忆和可见状态，
+    // 下一拍不用靠正文猜东西在谁手里。
+    const received = receipts.get(id) ?? [];
+    if (received.length > 0) {
+      const holders = received.map((entry) => `手里拿着${entry.object}`);
+      where = trimFact(
+        [where, ...holders.filter((fact) => !where.includes(fact))]
+          .filter((fact) => fact !== "")
+          .join("；"),
+      ).slice(0, SESSION_LIMITS.whereabouts);
+    }
+
     // 有步骤被拒/截断时，模型新写的 state / knows / owes 可能是在描述那件
     // 没发生的事，又没有可靠的字段能逐条对应到已结算步骤；保守沿用上一拍
     // 的事实栏。mood / view / wanted 是私密态度，继续用这一拍的新值。
     const previousMind = input.ledger.minds[id];
-    const memory: MindBeat["memory"] = {
+    const baseMemory: MindBeat["memory"] = {
       ...thought.memory,
       whereabouts: where,
       ...(reason === ""
@@ -195,8 +322,21 @@ export function resolveBeat(
             owes: previousMind === undefined ? [] : [...previousMind.owes],
           }),
     };
+    const memory: MindBeat["memory"] =
+      received.length === 0
+        ? baseMemory
+        : {
+            ...baseMemory,
+            state: [
+              ...received.map((entry) => `手里拿着${entry.object}`),
+              ...baseMemory.state.filter(
+                (entry) =>
+                  !received.some((item) => sameObject(entry, item.object)),
+              ),
+            ].slice(0, SESSION_LIMITS.mindState),
+          };
 
-    resolved[id] = {
+    const resolvedThought: MindBeat = {
       ...thought,
       action: committedActions,
       line: committedLines,
@@ -204,7 +344,16 @@ export function resolveBeat(
       ...(rawSteps.length > 0 ? { steps: committed } : {}),
       memory,
     };
+    if (
+      resolvedThought.receives !== undefined &&
+      !received.some((entry) =>
+        sameObject(entry.object, resolvedThought.receives ?? ""),
+      )
+    ) {
+      delete resolvedThought.receives;
+    }
+    resolved[id] = resolvedThought;
   }
 
-  return { moved, player, thoughts: resolved, dropped };
+  return { moved, player, thoughts: resolved, dropped, handoffs };
 }
